@@ -9,7 +9,7 @@
     <AssemblyName>ClearTheWay</AssemblyName>
     <RootNamespace>ClearTheWay</RootNamespace>
     <!-- Keep in sync with ModVersion in Properties/PublishConfiguration.xml -->
-    <Version>0.1.16</Version>
+    <Version>0.1.16.1</Version>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <PublishConfigurationPath>Properties\PublishConfiguration.xml</PublishConfigurationPath>
@@ -104,6 +104,11 @@
     <PropertyGroup>
       <ModPublisherArgs>set "DOTNET_ROLL_FORWARD=LatestMajor" &amp;&amp; $(ModPublisherArgs)</ModPublisherArgs>
     </PropertyGroup>
+  </Target>
+
+  <!-- Never upload an unoptimized build (happened with 0.1.16, see the publish profiles). -->
+  <Target Name="RequireOptimizedPublish" BeforeTargets="BeforeBuild" Condition="'$(PublishProfile)' != '' And '$(Optimize)' != 'true'">
+    <Error Text="Publish profile $(PublishProfile) would build without optimization (Optimize=$(Optimize))." />
   </Target>
 
 </Project>

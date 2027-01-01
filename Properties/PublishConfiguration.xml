@@ -68,7 +68,7 @@ tags: emergency, rettungsgasse, move over, ambulance, police, fire truck, accide
 	<!--Link to the forum post where the mod can be discussed-->
 	<ForumLink Value="" />
 	<!--Version of the mod-->
-	<ModVersion Value="0.1.16" />
+	<ModVersion Value="0.1.16.1" />
 	<!--Recommended version of the base game to use the mod-->
 	<GameVersion Value="1.7.*" />
 	<!--Dependency for the mod, can be set multiple times-->
@@ -77,39 +77,16 @@ tags: emergency, rettungsgasse, move over, ambulance, police, fire truck, accide
 	<RequiredDLC Value="" />
 	<!--Change log for new version. Single line or multi line. Supports minimal markdown subset-->
 	<ChangeLog>
-This release fixes a crash while towing, and emergency vehicles now hold one corridor through junctions.
+Same content as 0.1.16, built properly: 0.1.16 was uploaded without compiler optimization, so it used more processor time than necessary. Nothing else changed.
 
-**Crash fixed: the game closed without a message**
-Updating is recommended for everyone who uses towing; older versions have this problem too. It was rare: somebody already sat in the crashed car again, a companion still wanted to get in, and at that moment the tow truck hooked the car. The game then tried to seat the companion in the tow truck, which had no seats, and closed on the spot. The companion now simply rides along.
+**In short, what 0.1.16 brought**
+- **Crash while towing fixed.** The game could close without a message a few seconds after a tow truck hooked a wreck. Updating is recommended for everyone coming from 0.1.15 or older.
+- One corridor in the middle of the road that holds straight through junctions.
+- Green lights only for the emergency vehicle's own road, no longer for the crossing traffic.
+- After a failed attempt on the oncoming side the vehicle really waits, and it always checks for a gap first.
+- Vehicles that drive in circles on one spot get a fresh route.
 
-**One corridor, straight through the junction**
-Emergency vehicles changed sides at junctions and on curved roads, because the mod counted the lanes there wrongly: crossing lanes and the second half of a curved road were taken for lanes next to its own.
-- From two lanes up the corridor is in the middle of the road, at every speed, and it stays where it is while emergency vehicles are using the road. With three lanes the first vehicle keeps the gap it is already in, and everyone behind it uses the same one.
-- The vehicle keeps its side across the junction.
-- On every new road it checks once whether an empty lane gets it past the queue, for example a free turn lane. It no longer does that away from its own turn right before the junction.
-- Before a turn it only leans to the side its corridor is on anyway.
-
-In test sessions with a full set of mods, side changes in slow traffic dropped from 4.9 to 1.4 per 100 measurements or less.
-
-**Green lights only where they belong**
-A slow emergency vehicle at a junction could switch the crossing traffic to green as well. Now all lanes of its own road get green, and nobody else.
-
-**Passing on the oncoming side**
-- After a failed attempt the vehicle really waits before it tries again; before, it went straight back out, sometimes for minutes on the same spot. After a second failure in the same place it waits longer, so the other measures get their turn.
-- It always checks for a gap in the oncoming traffic first.
-- It no longer heads for a free lane and for the oncoming side at the same time.
-
-**Vehicles driving in circles**
-An emergency vehicle or a loaded tow truck that keeps circling on one spot now gets a fresh route after a few laps. We have seen this last up to three minutes.
-
-**Good to know**
-Emergency vehicles use the oncoming side less often than before, and crossing traffic waits while they are at the junction.
-
-**Worth reporting**
-A log with "Verbose logging" switched on, plus roughly where it happened:
-- The game closes without a message. Please keep the log and do not start the game again before copying it, it is overwritten on every start.
-- An emergency vehicle that changes sides at a junction, or stands for a long time on a road with one lane per direction.
-- A junction where the other directions hardly ever get green.
+The details are in the changelog of 0.1.16.
 </ChangeLog>
 	<!--External link, can be set multiple times. supported types are "discord", "github", "youtube", "twitch", "x", "paypal", "patreon", "buymeacoffee", "kofi", "crowdin", "gitlab", "gofundme"-->
 	<ExternalLink Type="github" Url="https://github.com/BastiAKA/TrafficClearTheWay" />
