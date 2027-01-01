@@ -51,14 +51,14 @@ Release version: https://mods.paradoxplaza.com/mods/151583/Windows
 **Needs game version 1.7.** On 1.6 it does not work properly.
 
 **What changed**
-- An emergency vehicle keeps its side of the lane for a few seconds after the last car moved aside, instead of swinging over with every car.
+- An emergency vehicle no longer swings toward its next turn as soon as no car had to move aside for a moment. Known and still open: it can switch sides at junctions and where the number of lanes changes.
 - It only looks for a free lane when its own lane is blocked, and does not turn straight back after changing over.
 - The time it has been stuck no longer starts over after every single car it passes, so the stronger measures are actually reached.
 - Tow trucks heading home respect lanes that an asset closes to maintenance vehicles (new in 1.7).
 
 **What to report**
 Logs/ClearTheWay.log with "Verbose logging" on, plus roughly where it happened.
-- An emergency vehicle that swings from side to side, or stays in a blocked lane although the one next to it is free.
+- An emergency vehicle that swings from side to side away from junctions, or stays in a blocked lane although the one next to it is free.
 - Emergency vehicles that are now too pushy in normal traffic.
 - A wreck that is never picked up, or a tow truck that stands still with a wreck on its hook.
 </ChangeLog>
