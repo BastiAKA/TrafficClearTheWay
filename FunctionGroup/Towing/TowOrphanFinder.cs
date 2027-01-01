@@ -45,6 +45,8 @@ namespace ClearTheWay
         private readonly HashSet<Entity> m_Seen = new HashSet<Entity>();
         private readonly List<Entity> m_Prune = new List<Entity>();
 
+        private readonly List<Entity> m_RigMembers = new List<Entity>(4);
+
         public TowOrphanFinder(TowingContext ctx)
         {
             m_Ctx = ctx;
@@ -142,11 +144,12 @@ namespace ClearTheWay
                 }
             }
             int members = 0;
-            if (Lookups.TryGetBuffer(w, out DynamicBuffer<LayoutElement> layout, isReadOnly: true))
+            RigMembers.Copy(w, m_RigMembers); // a copy: the loop below changes entities
+            if (m_RigMembers.Count != 0)
             {
-                for (int i = 0; i < layout.Length; i++)
+                for (int i = 0; i < m_RigMembers.Count; i++)
                 {
-                    Entity member = layout[i].m_Vehicle;
+                    Entity member = m_RigMembers[i];
                     if (member == Entity.Null || member == w || !EntityManager.Exists(member) ||
                         Lookups.HasComponent<Deleted>(member))
                     {

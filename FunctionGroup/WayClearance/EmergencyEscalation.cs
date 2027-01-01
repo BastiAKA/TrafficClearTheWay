@@ -58,6 +58,14 @@ namespace ClearTheWay
             }
         }
 
+        private readonly CircleWatch m_Circles = new CircleWatch();
+
+        /// <summary>Slow-cadence cleanup of the circling watch.</summary>
+        public void PruneCircles()
+        {
+            m_Circles.Prune(EntityManager);
+        }
+
         private void ProcessEmergencyVehicleImpl(Entity vehicle, Setting setting, float side, uint frame)
         {
             CarCurrentLane currentLane = Lookups.GetComponentData<CarCurrentLane>(vehicle);
@@ -109,6 +117,31 @@ namespace ClearTheWay
             // carriageway (the central channel is for slow clusters, not a free-flowing
             // responder), so compute it before BuildCorridor.
             s.m_EmergencySpeed = math.length(Lookups.GetComponentData<Moving>(vehicle).m_Velocity);
+            // Going round in circles? Not at the dispatch site - there it is looking for its spot.
+            // A responder also gets a clean slate: its blocked spell is what keeps it evading and
+            // swinging wide with granted speed, and that is what holds it on the circle (veh
+            // 539066 had nothing in front of it, lanePos -2.3, pushed along at 7 m/s). From a fresh
+            // spell it first drives like any other car and escalates again only if really blocked.
+            if (!s.m_NearArrivalTarget && Lookups.TryGetComponent(vehicle, out Transform circleTransform) &&
+                m_Circles.IsCircling(vehicle, circleTransform.m_Position, frame, out uint circleFrames))
+            {
+                currentLane.m_LaneFlags |= CarLaneFlags.Obsolete;
+                s.m_Changed = true;
+                if (m_StuckStates.TryGetValue(vehicle, out StuckState circling))
+                {
+                    circling.m_Blocker = Entity.Null;
+                    circling.m_BlockerSinceFrame = frame;
+                    circling.m_BlockerNullSince = 0u;
+                    circling.m_SqueezeUntilFrame = 0u;
+                    circling.m_HugUntilFrame = 0u;
+                    m_StuckStates[vehicle] = circling;
+                }
+                if (setting.VerboseLogging)
+                {
+                    Mod.Log.Info($"[circle] veh={vehicle.Index} drove {kCircleTravel:F0} m in {circleFrames}f without leaving " +
+                        $"({circleTransform.m_Position.x:F0},{circleTransform.m_Position.z:F0}) - lane flagged Obsolete for a fresh route");
+                }
+            }
             // The corridor build needs to know whether this responder is DESPERATE before it runs:
             // that is what unlocks a re-plan of a corridor which is currently being maintained
             // (ChannelPlanner.ChooseShape). The spell it is derived from belongs to the previous

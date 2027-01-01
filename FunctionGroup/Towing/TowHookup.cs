@@ -245,6 +245,7 @@ namespace ClearTheWay
                 EntityMapPrune.PruneDead(EntityManager, m_Ctx.PathRetry, m_PruneScratch);
                 EntityMapPrune.PruneDead(EntityManager, m_Ctx.PathFailingSince, m_PruneScratch);
                 EntityMapPrune.PruneDead(EntityManager, m_Ctx.TruckRest, m_PruneScratch);
+                m_Ctx.Circles.Prune(EntityManager);
                 EntityMapPrune.PruneDead(EntityManager, m_Ctx.RelicArmedFrame, m_PruneScratch);
                 EntityMapPrune.PruneDead(EntityManager, m_Ctx.TowTravelDir, m_PruneScratch);
                 EntityMapPrune.PruneDead(EntityManager, m_Ctx.LastTruckPos, m_PruneScratch);

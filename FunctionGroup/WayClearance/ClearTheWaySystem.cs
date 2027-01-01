@@ -388,6 +388,7 @@ namespace ClearTheWay
             modContext.PushedCars.Prune(frame);
             modContext.PedPlug.Prune(frame);
             m_Corridor.Prune(frame);
+            modContext.Escalation.PruneCircles();
             modRecovery.Prune(frame);
         }
 

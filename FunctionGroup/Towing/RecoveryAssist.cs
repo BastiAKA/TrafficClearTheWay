@@ -53,6 +53,8 @@ namespace ClearTheWay
         private readonly Dictionary<Entity, AssistProgress> m_AssistProgress = new Dictionary<Entity, AssistProgress>();
         private readonly List<Entity> m_PruneScratch = new List<Entity>();
 
+        private readonly List<Entity> m_RigMembers = new List<Entity>(4);
+
         public RecoveryAssist(EntityManager entityManager, LaneGeometry geometry, VehicleControl control,
             CorridorBuilder corridor, WayClearanceContext ctx)
         {
@@ -727,11 +729,12 @@ namespace ClearTheWay
             }
 
             int parts = 0;
-            if (Lookups.TryGetBuffer(head, out DynamicBuffer<LayoutElement> layout, isReadOnly: true))
+            RigMembers.Copy(head, m_RigMembers); // a copy: the loop below changes entities
+            if (m_RigMembers.Count != 0)
             {
-                for (int i = 0; i < layout.Length; i++)
+                for (int i = 0; i < m_RigMembers.Count; i++)
                 {
-                    Entity part = layout[i].m_Vehicle;
+                    Entity part = m_RigMembers[i];
                     if (part != Entity.Null && EntityManager.Exists(part) && part != head)
                     {
                         SafeDelete(part);

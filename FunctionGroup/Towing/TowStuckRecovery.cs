@@ -81,6 +81,27 @@ namespace ClearTheWay
         public void Forget(Entity truck)
         {
             m_Rest.Remove(truck);
+            m_Ctx.Circles.Forget(truck);
+        }
+
+        /// <summary>
+        /// The opposite of wedged: a loaded truck that keeps driving and gets nowhere. See
+        /// <see cref="CircleWatch"/>. Call once per tick per towing truck.
+        /// </summary>
+        public void BreakCircle(Entity truck, float3 pos, uint frame, Setting setting)
+        {
+            if (!m_Ctx.Circles.IsCircling(truck, pos, frame, out uint frames) ||
+                !Lookups.TryGetComponent(truck, out Game.Vehicles.CarCurrentLane lane))
+            {
+                return;
+            }
+            lane.m_LaneFlags |= Game.Vehicles.CarLaneFlags.Obsolete;
+            Lookups.SetComponentData(truck, lane);
+            if (setting.VerboseLogging)
+            {
+                Mod.Log.Info($"[circle] truck={truck.Index} drove {kCircleTravel:F0} m in {frames}f " +
+                    $"without leaving ({pos.x:F0},{pos.z:F0}) - lane flagged Obsolete for a fresh route");
+            }
         }
 
         /// <summary>
