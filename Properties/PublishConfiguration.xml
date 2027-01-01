@@ -89,7 +89,7 @@ Emergency vehicles changed sides at junctions and on curved roads, because the m
 - On every new road it checks once whether an empty lane gets it past the queue, for example a free turn lane. It no longer does that away from its own turn right before the junction.
 - Before a turn it only leans to the side its corridor is on anyway.
 
-In test sessions with a full set of mods, side changes in slow traffic dropped from 4.9 to about 1 per 100 measurements.
+In test sessions with a full set of mods, side changes in slow traffic dropped from 4.9 to 1.4 per 100 measurements or less.
 
 **Green lights only where they belong**
 A slow emergency vehicle at a junction could switch the crossing traffic to green as well. Now all lanes of its own road get green, and nobody else.
