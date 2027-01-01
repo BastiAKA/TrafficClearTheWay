@@ -159,15 +159,46 @@ namespace ClearTheWay.FunctionGroup.WayClearance.Squeezing
                 ? vehicleTransform.m_Position
                 : default;
             bool spellRunning = stuck.m_Blocker != Entity.Null;
-            if (blockingEntity == Entity.Null || (!spellRunning && !vehicleSlow))
+            bool progressed = math.distancesq(position.xz, stuck.m_ProgressPos.xz) >= kStuckProgressMeters * kStuckProgressMeters;
+            if (blockingEntity != Entity.Null)
             {
-                // Nothing ahead at all, or rolling freely with no spell running: no spell.
+                stuck.m_BlockerNullSince = 0u;
+            }
+            if (blockingEntity == Entity.Null && spellRunning && !progressed)
+            {
+                // A running spell does NOT end on the first sample without a blocker. The game
+                // rewrites Blocker on every navigation update (CarNavigationSystem.CheckBlocker,
+                // once per 16 frames per car) and writes Null whenever nothing limits the speed
+                // right now - which is exactly the moment after one car has been passed and the
+                // next is a few metres on. Ending the spell there restarted every escalation clock
+                // after EACH SINGLE CAR: measured on the 2026-10-17 long run, 43 of 43 spell ends
+                // happened with less than kStuckProgressMeters covered, i.e. none of them through
+                // the progress rule that is supposed to be the way out. So a Null blocker only ends
+                // the spell once it has lasted kSpellNullGraceFrames - then the road really is
+                // open - or through ground covered, as before. m_Blocker keeps the last known
+                // blocker meanwhile; nothing reads its identity, only whether a spell is running.
+                if (stuck.m_BlockerNullSince == 0u)
+                {
+                    stuck.m_BlockerNullSince = math.max(frame, 1u);
+                }
+                if (frame - stuck.m_BlockerNullSince >= kSpellNullGraceFrames)
+                {
+                    stuck.m_Blocker = Entity.Null;
+                    stuck.m_BlockerSinceFrame = frame;
+                    stuck.m_ProgressPos = position;
+                    stuck.m_BlockerNullSince = 0u;
+                }
+            }
+            else if (blockingEntity == Entity.Null || (!spellRunning && !vehicleSlow))
+            {
+                // Nothing ahead with no spell running (or one that has covered its ground), or
+                // rolling freely with no spell running: no spell.
                 stuck.m_Blocker = Entity.Null;
                 stuck.m_BlockerSinceFrame = frame;
                 stuck.m_ProgressPos = position;
+                stuck.m_BlockerNullSince = 0u;
             }
-            else if (!spellRunning ||
-                     math.distancesq(position.xz, stuck.m_ProgressPos.xz) >= kStuckProgressMeters * kStuckProgressMeters)
+            else if (!spellRunning || progressed)
             {
                 // Either the spell starts here (slow and blocked), or the responder has genuinely
                 // got somewhere since it started - five car lengths is past whatever was in front

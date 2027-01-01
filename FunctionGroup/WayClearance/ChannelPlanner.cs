@@ -340,6 +340,38 @@ namespace ClearTheWay.FunctionGroup.WayClearance
             m_Ctx.States.Stuck.TryGetValue(vehicle, out StuckState freeLatch);
             bool latched = freeLatch.m_FreeLaneDir != 0f &&
                 m_SimulationSystem.frameIndex < freeLatch.m_FreeLaneUntilFrame;
+            // IS THERE ANYTHING TO GET AWAY FROM? A free lane is only a plan when the responder's
+            // OWN lane is actually obstructed. This test was missing altogether: the scan below
+            // only ever looked at the neighbours, so a responder cruising with nothing in front
+            // of it committed to "the free lane" next door (log 2026-10-17, veh 2177943: free=+1
+            // at 13 m/s, no blocker, nothing pushed) - and one that had just ARRIVED on its free
+            // lane found the scan empty from there, re-planned as a channel and hugged back
+            // toward the queue it had left. 135 FreeLane<->Channel flips in 926 slow samples.
+            // Measured exactly like the candidates (standing vehicles only, same window), with the
+            // responder itself excluded BY ENTITY - the window reaches 3 m behind the curve
+            // position, so it would count itself whenever it is slow. Not "subtract one if slow":
+            // refLane is not always the lane the responder sits in, and there the subtraction
+            // would hide a real blocker.
+            int ownAhead = m_Ctx.Geometry.LaneVehiclesAhead(refLane, curvePosition, inverted, kFreeLaneFlowSpeed, kFreeLaneClearMeters, vehicle);
+            if (ownAhead <= 0)
+            {
+                // Own lane clear: nothing to plan. If a commitment was running it has done its job
+                // (the responder is on free asphalt, or the queue drove off) - end it, and hold
+                // off a new one for a while so the lane it came from cannot lure it straight back.
+                m_FreeLaneDir = 0f;
+                if (freeLatch.m_FreeLaneDir != 0f)
+                {
+                    freeLatch.m_FreeLaneDir = 0f;
+                    freeLatch.m_FreeLaneUntilFrame = 0u;
+                    freeLatch.m_FreeLaneBlockUntil = m_SimulationSystem.frameIndex + kFreeLaneRecommitFrames;
+                    m_Ctx.States.Stuck[vehicle] = freeLatch;
+                }
+                return 0f;
+            }
+            if (!latched && m_SimulationSystem.frameIndex < freeLatch.m_FreeLaneBlockUntil)
+            {
+                return 0f; // a plan ended here moments ago - see kFreeLaneRecommitFrames
+            }
             CarFlags carFlags = Lookups.TryGetComponent(vehicle, out Car vehicleCar)
                 ? vehicleCar.m_Flags
                 : default;

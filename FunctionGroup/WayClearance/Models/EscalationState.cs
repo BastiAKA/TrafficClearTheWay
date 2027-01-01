@@ -53,7 +53,7 @@ namespace ClearTheWay
 
         // --- Corridor result ---
         public int m_Pushed;             // how many cars this tick's corridor actually moved
-        public bool m_CorridorWorking;   // == m_Pushed > 0; suppresses swerving out of a working corridor
+        public bool m_CorridorWorking;   // cars pushed this tick OR within kCorridorWorkingHoldFrames of the last push; suppresses swerving out of a working corridor
 
         // --- Turns and lane changes ---
         public int m_TurnHint;           // +1 right / -1 left turn required by the route, 0 none
