@@ -494,7 +494,7 @@ namespace ClearTheWay
             // in exactly the state the flag describes.
             if (fullRights && Mod.Setting.UseOncomingLane)
             {
-                m_Ctx.Desperate.TryOncomingDisplacement(vehicle, ref currentLane, side, desperate: true, frame,
+                m_Ctx.Desperate.TryOncomingDisplacement(vehicle, ref currentLane, side, desperate: true, mayCommit: true, frame,
                     out _, out _, out _);
                 Lookups.SetComponentData(vehicle, currentLane);
             }

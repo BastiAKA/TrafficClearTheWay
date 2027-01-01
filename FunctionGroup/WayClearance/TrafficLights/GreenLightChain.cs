@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Game.Common;
 using Game.Net;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -65,10 +66,84 @@ namespace ClearTheWay.FunctionGroup.WayClearance.TrafficLights
         /// Emergency handling for one corridor lane: petition it at emergency priority and, when
         /// the responder is actually being held up at the junction (<paramref name="preempt"/>),
         /// hard-set it to Go as well. Lanes without a signal are ignored.
+        ///
+        /// The green covers the responder's whole APPROACH, not just its own movement: the cars in
+        /// front of it may be turning elsewhere, and they have to drive off too. It covers nothing
+        /// else - for a while the corridor held every connection lane of the junction, and the
+        /// crossing traffic got the same hard green as the responder.
         /// </summary>
         public void ClearCorridorLane(Entity vehicle, Entity lane, bool preempt)
         {
+            if (lane == Entity.Null || !Lookups.HasComponent<LaneSignal>(lane))
+            {
+                return;
+            }
             Enqueue(vehicle, lane, kSignalPriority, preempt);
+            if (!Lookups.TryGetComponent(lane, out Owner owner) || !Lookups.TryGetComponent(lane, out Lane laneNodes))
+            {
+                return;
+            }
+            int approach = laneNodes.m_StartNode.GetOwnerIndex();
+            if (approach == owner.m_Owner.Index || !m_ApproachDone.Add((vehicle, owner.m_Owner, approach)))
+            {
+                return; // starts inside the junction, or this approach is already covered
+            }
+            List<Entity> lanes = GetApproachLanes(owner.m_Owner, approach);
+            for (int i = 0; i < lanes.Count; i++)
+            {
+                if (lanes[i] != lane)
+                {
+                    Enqueue(vehicle, lanes[i], kSignalPriority, preempt);
+                }
+            }
+        }
+
+        private sealed class ApproachLanes
+        {
+            public uint m_Frame;
+            public readonly List<Entity> m_Lanes = new List<Entity>(8);
+        }
+
+        private readonly Dictionary<(Entity, int), ApproachLanes> m_Approaches = new Dictionary<(Entity, int), ApproachLanes>();
+        private readonly HashSet<(Entity, Entity, int)> m_ApproachDone = new HashSet<(Entity, Entity, int)>();
+        private const uint kApproachCacheTtl = 256u; // like the channel plans: only a rebuilt road changes it
+        private const int kApproachCacheMax = 2048;
+
+        /// <summary>The signalled car lanes that enter <paramref name="junction"/> from one road.</summary>
+        private List<Entity> GetApproachLanes(Entity junction, int approach)
+        {
+            uint frame = m_Ctx.Simulation.frameIndex;
+            if (m_Approaches.TryGetValue((junction, approach), out ApproachLanes cached) && frame - cached.m_Frame < kApproachCacheTtl)
+            {
+                return cached.m_Lanes;
+            }
+            if (cached == null)
+            {
+                if (m_Approaches.Count >= kApproachCacheMax)
+                {
+                    m_Approaches.Clear(); // just a cache - refills within a tick
+                }
+                cached = new ApproachLanes();
+                m_Approaches[(junction, approach)] = cached;
+            }
+            cached.m_Frame = frame;
+            cached.m_Lanes.Clear();
+            if (Lookups.TryGetBuffer(junction, out DynamicBuffer<Game.Net.SubLane> subLanes, isReadOnly: true))
+            {
+                for (int i = 0; i < subLanes.Length; i++)
+                {
+                    Entity candidate = subLanes[i].m_SubLane;
+                    if (Lookups.HasComponent<LaneSignal>(candidate) &&
+                        Lookups.HasComponent<Game.Net.CarLane>(candidate) &&
+                        !Lookups.HasComponent<MasterLane>(candidate) &&
+                        Lookups.TryGetComponent(candidate, out Lane nodes) &&
+                        nodes.m_StartNode.GetOwnerIndex() == approach)
+                    {
+                        cached.m_Lanes.Add(candidate);
+                    }
+                }
+            }
+            return cached.m_Lanes;
         }
 
         /// <summary>Petition one lane's light at the given priority - no preemption, so it takes
@@ -148,6 +223,7 @@ namespace ClearTheWay.FunctionGroup.WayClearance.TrafficLights
                 }
             }
             m_Pending.Clear();
+            m_ApproachDone.Clear();
         }
     }
 }

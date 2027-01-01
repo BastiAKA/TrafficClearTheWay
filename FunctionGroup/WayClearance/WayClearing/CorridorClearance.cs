@@ -80,7 +80,7 @@ namespace ClearTheWay
             // reachable, so the commitment is allowed to lapse.
             if (s.m_Pushed > 0 && !s.m_Desperate)
             {
-                m_Ctx.Channel.RefreshShapeCommitment(vehicle, ref s.m_PreviousStuck, frame);
+                m_Ctx.Channel.RefreshShapeCommitment(vehicle, frame);
             }
 
             // While zipping past on the oncoming lane the vehicle is logically still behind

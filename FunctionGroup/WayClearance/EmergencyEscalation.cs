@@ -13,6 +13,7 @@ using Unity.Entities;
 using Unity.Mathematics;
 using CarLaneFlags = Game.Vehicles.CarLaneFlags;
 using static ClearTheWay.Tuning;
+using ClearTheWay.FunctionGroup.WayClearance;
 using ClearTheWay.FunctionGroup.WayClearance.WayClearing;
 using ClearTheWay.FunctionGroup.WayClearance.WayClearing.LanePathFinding;
 
@@ -209,7 +210,7 @@ namespace ClearTheWay
             // speed. Otherwise the brisk pass-speed pushes the vehicle over the hardEvade
             // speed cap, which disables the oncoming pass, which drops the speed, which
             // re-enables it - a feedback oscillation that showed up as the lateral wobble.
-            bool committedOncoming = frame < s.m_PreviousStuck.m_OncomingActiveUntil;
+            bool committedOncoming = frame < s.m_PreviousStuck.m_OncomingActiveUntil || s.m_PreviousStuck.m_OncMerging;
             s.m_OncomingState = 0;
             s.m_OncomingClearAhead = 0f;
             s.m_OncReason = OncomingReason.NotAsked;
@@ -217,11 +218,16 @@ namespace ClearTheWay
             // Near the dispatch target no NEW oncoming maneuver is started (the vehicle must
             // brake to a stop there, not swing out); an already-committed one keeps being
             // serviced so its merge-back/hold logic stays alive.
-            if (s.m_CanManeuver && setting.UseOncomingLane && (s.m_Evade >= EvadeStage.Hard || committedOncoming) &&
-                (!s.m_NearArrivalTarget || committedOncoming) &&
-                (committedOncoming || s.m_EmergencySpeed < kMaxOncomingSpeed || math.abs(currentLane.m_LanePosition) > 1f))
+            // ONE WAY PAST AT A TIME: a responder heading for a free lane of its own side does not
+            // also start across the centre line (veh 2466310 did both, lane to its right, body on
+            // the left). Only when that lane got it nowhere for kDeepEvadeAfterFrames may it
+            // switch plans - and then the free lane is dropped, see FindFreeLaneDir.
+            bool mayCommitOncoming = s.m_Evade >= EvadeStage.Hard && !s.m_NearArrivalTarget &&
+                (s.m_EmergencySpeed < kMaxOncomingSpeed || math.abs(currentLane.m_LanePosition) > 1f) &&
+                (m_Corridor.FreeLaneDir == 0f || s.m_Evade >= EvadeStage.Deep);
+            if (s.m_CanManeuver && setting.UseOncomingLane && (mayCommitOncoming || committedOncoming))
             {
-                s.m_OncomingState = m_Ctx.Desperate.TryOncomingDisplacement(vehicle, ref currentLane, side, s.m_Desperate, frame,
+                s.m_OncomingState = m_Ctx.Desperate.TryOncomingDisplacement(vehicle, ref currentLane, side, s.m_Desperate, mayCommitOncoming, frame,
                     out s.m_OncomingClearAhead, out s.m_OncReason, out s.m_OncNearestOffset);
                 if (s.m_OncomingState > 0)
                 {
@@ -395,6 +401,16 @@ namespace ClearTheWay
             float3 logPos = Lookups.TryGetComponent(vehicle, out Transform vehicleTransform)
                 ? vehicleTransform.m_Position
                 : default;
+            // WHERE ACROSS THE ROAD the responder is, independent of the lane it counts itself to:
+            // gap= metres from the middle seam (0 = right on it, minus = left). lanePos alone
+            // cannot tell a swing from a lane change across the seam - +1.5 in the left lane and
+            // -1.5 in the right one are the same spot.
+            Entity segment = Lookups.TryGetComponent(currentLane.m_Lane, out Owner segmentOwner) ? segmentOwner.m_Owner : Entity.Null;
+            ChannelPlan plan = m_Ctx.Channel.GetChannelPlan(currentLane.m_Lane);
+            int planPos = plan != null && plan.m_IsChannel ? plan.m_Lanes.IndexOf(currentLane.m_Lane) : -1;
+            string across = planPos < 0
+                ? "gap=none"
+                : $"gap={(planPos - plan.m_Seam - 0.5f) * m_Ctx.PrefabGeometry.LaneWidth(currentLane.m_Lane) + currentLane.m_LanePosition * m_Ctx.PrefabGeometry.LateralSlack(vehicle, currentLane.m_Lane):F1}";
             Mod.Log.Info($"frame={frame} veh={vehicle.Index} pos=({logPos.x:F0},{logPos.z:F0}) speed={speed:F1} lanePos={currentLane.m_LanePosition:F2} " +
                 $"corridorLanes={m_Corridor.CorridorLanes.Count} pushed={pushed} changing={(currentLane.m_ChangeLane != Entity.Null ? 1 : 0)} " +
                 $"ignore={((currentLane.m_LaneFlags & CarLaneFlags.IgnoreBlocker) != 0 ? 1 : 0)} " +
@@ -415,7 +431,8 @@ namespace ClearTheWay
                 // turn/lean/cw make the SIDE decision readable: lean=1 steers to the turn side, cw=1
                 // (corridor working, latched) keeps it on the corridor seam. A lanePos that changes
                 // sign between two lines must come with one of these changing.
-                $"turn={turnHint} lean={(turnLean ? 1 : 0)} cw={(corridorWorking ? 1 : 0)}");
+                $"turn={turnHint} lean={(turnLean ? 1 : 0)} cw={(corridorWorking ? 1 : 0)} " +
+                $"seg={segment.Index} node={(ChannelPlanner.IsJunctionLane(currentLane.m_Lane) ? 1 : 0)} lane={planPos} seam={(planPos < 0 ? -1 : plan.m_Seam)} lanes={(planPos < 0 ? 0 : plan.m_Lanes.Count)} held={stuck.m_HeldHug:F0} {across}");
         }
     }
 }

@@ -10,6 +10,7 @@ using Unity.Entities;
 using Unity.Mathematics;
 using CarLaneFlags = Game.Vehicles.CarLaneFlags;
 using static ClearTheWay.Tuning;
+using ClearTheWay.FunctionGroup.WayClearance;
 using ClearTheWay.FunctionGroup.WayClearance.WayClearing;
 using ClearTheWay.FunctionGroup.WayClearance.WayClearing.LanePathFinding;
 using ClearTheWay.FunctionGroup.WayClearance.Squeezing.Roundabout;
@@ -106,6 +107,18 @@ namespace ClearTheWay
                 ? -m_Ctx.Channel.FreeLaneDir
                 : side;
 
+            // ONE GAP, CARRIED FORWARD. `hug` is the side of the gap the responder is on, in its
+            // own travel direction. It starts as the side it used last tick and is handed from
+            // lane to lane along the route: a road with two lanes or more derives it from its own
+            // middle seam, a junction lane has no middle and simply continues it. So the side can
+            // only change where the road really puts the gap somewhere else.
+            bool central = setting.ClearParallelLanes && !currentIsRoundabout;
+            bool freeLane = shape == CorridorShape.FreeLane && m_Ctx.Channel.FreeLaneDir != 0f;
+            float hug = m_Ctx.Channel.HeldHug(vehicle);
+            Entity currentRoad = Lookups.TryGetComponent(currentLane.m_Lane, out Owner currentOwner)
+                ? currentOwner.m_Owner
+                : Entity.Null;
+
             float maxDistance = setting.CorridorDistance;
             float distance = 0f;
 
@@ -118,15 +131,24 @@ namespace ClearTheWay
                 {
                     // handled by the roundabout ring sweep
                 }
-                // Wide road: part the whole carriageway around a central seam (shared by every
-                // responder on the segment). Falls through to the classic left seam otherwise.
-                else if (useChannel &&
-                         m_Ctx.Channel.AddCentralChannel(currentLane.m_Lane, currentLane.m_CurvePosition.x, inverted, startOffset: 0f, computeHug: true))
+                // Two lanes or more: part around the middle seam, shared by every responder on
+                // the road - the whole carriageway while slow, just the rows at the seam at speed.
+                else if (central && !freeLane &&
+                         m_Ctx.Channel.AddCentralChannel(currentLane.m_Lane, currentLane.m_CurvePosition.x, inverted, startOffset: 0f, wholeCarriageway: useChannel, ref hug))
                 {
-                    // handled by the central channel
+                    m_Ctx.Channel.SteerToward(hug);
+                }
+                // Single connection lane inside a junction: keep the line we came in on, and send
+                // the cars on it to the other side - not by the classic rule, which may well be
+                // the responder's own side.
+                else if (central && !freeLane && hug != 0f && ChannelPlanner.IsJunctionLane(currentLane.m_Lane))
+                {
+                    m_Ctx.Corridor.AddCorridorLane(currentLane.m_Lane, currentLane.m_CurvePosition.x, -hug, inverted, startOffset: 0f, onPath: true);
+                    m_Ctx.Channel.SteerToward(hug);
                 }
                 else
                 {
+                    hug = -shapeSide; // classic seam, or the free lane's side
                     m_Ctx.Corridor.AddCorridorLane(currentLane.m_Lane, currentLane.m_CurvePosition.x, shapeSide, inverted, startOffset: 0f, onPath: true);
                     // German ClearTheWay rule: the corridor-side neighbor (the lane to the
                     // LEFT of the emergency in right-hand traffic) always clears further LEFT,
@@ -135,6 +157,10 @@ namespace ClearTheWay
                     // are held, not pushed - handled inside AddCounterEvadeNeighbor.)
                     m_Ctx.Corridor.AddCounterEvadeNeighbor(currentLane.m_Lane, currentLane.m_CurvePosition.x, shapeSide, inverted, startOffset: 0f, pushDirection: -shapeSide);
                 }
+                if (!currentIsRoundabout)
+                {
+                    m_Ctx.Channel.HoldHug(vehicle, hug);
+                }
                 distance += currentCurve.m_Length * math.abs(currentLane.m_CurvePosition.z - currentLane.m_CurvePosition.x);
 
                 // While changing lanes, also clear the target lane so the change can finish.
@@ -142,7 +168,13 @@ namespace ClearTheWay
                     EntityManager.Exists(currentLane.m_ChangeLane) &&
                     Lookups.HasComponent<Game.Net.CarLane>(currentLane.m_ChangeLane))
                 {
-                    m_Ctx.Corridor.AddCorridorLane(currentLane.m_ChangeLane, currentLane.m_CurvePosition.x, shapeSide, inverted, startOffset: 0f, onPath: true);
+                    // Around the same seam as the lane being left, so its cars are not sent into the gap.
+                    float changeHug = hug;
+                    if (!central || freeLane ||
+                        !m_Ctx.Channel.AddCentralChannel(currentLane.m_ChangeLane, currentLane.m_CurvePosition.x, inverted, startOffset: 0f, wholeCarriageway: false, ref changeHug))
+                    {
+                        m_Ctx.Corridor.AddCorridorLane(currentLane.m_ChangeLane, currentLane.m_CurvePosition.x, shapeSide, inverted, startOffset: 0f, onPath: true);
+                    }
                 }
             }
 
@@ -165,35 +197,50 @@ namespace ClearTheWay
                 }
 
                 bool inverted = navLane.m_CurvePosition.y < navLane.m_CurvePosition.x;
+                // The free lane is a plan for THIS road only. Beyond it the road parts around its
+                // middle like any other.
+                bool navFreeLane = freeLane && Lookups.TryGetComponent(navLane.m_Lane, out Owner navOwner) && navOwner.m_Owner == currentRoad;
+                bool navCentral = setting.ClearParallelLanes && !navFreeLane && !RoundaboutExtensions.IsRing(navLane.m_Flags);
+                float navSide = navFreeLane ? shapeSide : side;
+                // NEAR field only: part the whole carriageway. Beyond kChannelMaxDistance the rows
+                // at the seam are enough (and far cheaper) - cars that far ahead have seconds to
+                // move before the responder arrives.
+                bool navWhole = shape != CorridorShape.Classic && distance < kChannelMaxDistance;
 
                 if (Lookups.HasComponent<MasterLane>(navLane.m_Lane))
                 {
-                    if (setting.ClearParallelLanes)
+                    if (navCentral &&
+                        m_Ctx.Channel.AddCentralChannel(navLane.m_Lane, navLane.m_CurvePosition.x, inverted, startOffset: distance, wholeCarriageway: navWhole, ref hug))
                     {
-                        m_Ctx.LaneGroups.AddMasterLaneGroup(navLane.m_Lane, shapeSide, inverted, navLane.m_CurvePosition.x, distance);
+                        // Lane not chosen yet, but the seam is already known - same gap as later.
+                    }
+                    else if (setting.ClearParallelLanes)
+                    {
+                        m_Ctx.LaneGroups.AddMasterLaneGroup(navLane.m_Lane, navSide, inverted, navLane.m_CurvePosition.x, distance);
                     }
                 }
                 else if (Lookups.HasComponent<Game.Net.CarLane>(navLane.m_Lane))
                 {
                     bool navIsRoundabout = RoundaboutExtensions.IsRing(navLane.m_Flags);
                     if (setting.ClearRoundaboutInner && navIsRoundabout &&
-                        m_Ctx.Roundabout.TryAddRing(navLane.m_Lane, navLane.m_CurvePosition.x, shapeSide, inverted, startOffset: distance))
+                        m_Ctx.Roundabout.TryAddRing(navLane.m_Lane, navLane.m_CurvePosition.x, navSide, inverted, startOffset: distance))
                     {
                         // handled by the roundabout ring sweep
                     }
-                    // Wide road, NEAR field only: part the whole carriageway. Beyond
-                    // kChannelMaxDistance the light classic seam is enough (and far cheaper) -
-                    // cars that far ahead have seconds to move before the responder arrives.
-                    // computeHug is false; the seam is only steered on the current lane.
-                    else if (useChannel && distance < kChannelMaxDistance &&
-                             m_Ctx.Channel.AddCentralChannel(navLane.m_Lane, navLane.m_CurvePosition.x, inverted, startOffset: distance, computeHug: false))
+                    else if (navCentral &&
+                             m_Ctx.Channel.AddCentralChannel(navLane.m_Lane, navLane.m_CurvePosition.x, inverted, startOffset: distance, wholeCarriageway: navWhole, ref hug))
                     {
                         // handled by the central channel
                     }
+                    else if (navCentral && hug != 0f && ChannelPlanner.IsJunctionLane(navLane.m_Lane))
+                    {
+                        m_Ctx.Corridor.AddCorridorLane(navLane.m_Lane, navLane.m_CurvePosition.x, -hug, inverted, startOffset: distance, onPath: true);
+                    }
                     else
                     {
-                        m_Ctx.Corridor.AddCorridorLane(navLane.m_Lane, navLane.m_CurvePosition.x, shapeSide, inverted, startOffset: distance, onPath: true);
-                        m_Ctx.Corridor.AddCounterEvadeNeighbor(navLane.m_Lane, navLane.m_CurvePosition.x, shapeSide, inverted, startOffset: distance, pushDirection: -shapeSide);
+                        hug = -navSide; // classic seam
+                        m_Ctx.Corridor.AddCorridorLane(navLane.m_Lane, navLane.m_CurvePosition.x, navSide, inverted, startOffset: distance, onPath: true);
+                        m_Ctx.Corridor.AddCounterEvadeNeighbor(navLane.m_Lane, navLane.m_CurvePosition.x, navSide, inverted, startOffset: distance, pushDirection: -navSide);
                     }
                 }
 
