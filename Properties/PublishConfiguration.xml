@@ -68,7 +68,7 @@ tags: emergency, rettungsgasse, move over, ambulance, police, fire truck, accide
 	<!--Link to the forum post where the mod can be discussed-->
 	<ForumLink Value="" />
 	<!--Version of the mod-->
-	<ModVersion Value="0.1.15" />
+	<ModVersion Value="0.1.16" />
 	<!--Recommended version of the base game to use the mod-->
 	<GameVersion Value="1.7.*" />
 	<!--Dependency for the mod, can be set multiple times-->
@@ -77,26 +77,39 @@ tags: emergency, rettungsgasse, move over, ambulance, police, fire truck, accide
 	<RequiredDLC Value="" />
 	<!--Change log for new version. Single line or multi line. Supports minimal markdown subset-->
 	<ChangeLog>
-This release brings the mod to game version 1.7, and emergency vehicles change their mind far less often.
+This release fixes a crash while towing, and emergency vehicles now hold one corridor through junctions.
 
-**Needs game version 1.7**
-Built for 1.7 and its new traffic rules: assets can now close a lane to certain vehicle types, and a tow truck on its way home respects that. On 1.6 it does not work properly.
+**Crash fixed: the game closed without a message**
+Updating is recommended for everyone who uses towing; older versions have this problem too. It was rare: somebody already sat in the crashed car again, a companion still wanted to get in, and at that moment the tow truck hooked the car. The game then tried to seat the companion in the tow truck, which had no seats, and closed on the spot. The companion now simply rides along.
 
-**Emergency vehicles stick to a decision**
-In dense traffic a vehicle with lights and siren kept re-deciding, because every car that entered or left its surroundings changed the picture. Three causes are fixed:
-- **Less swinging across the lane.** As soon as no car had to move aside for a moment, the vehicle steered back toward its next turn, and with the next car back into the corridor. It now ignores the turn for a few seconds after the last car moved. At junctions and where the number of lanes changes it can still switch sides; that is next on the list.
-- **No more pointless lane plans.** It looked for a free lane next door even with nothing in front of it, and right after changing over, the lane it had just left looked free again. It now only looks for another lane when its own is blocked, and does not turn straight back.
-- **Being stuck counts as being stuck.** The time it had been stuck started over after every single car it passed, so the stronger measures were rarely reached. It now only starts over once the vehicle has really got somewhere or the road ahead stays clear.
+**One corridor, straight through the junction**
+Emergency vehicles changed sides at junctions and on curved roads, because the mod counted the lanes there wrongly: crossing lanes and the second half of a curved road were taken for lanes next to its own.
+- From two lanes up the corridor is in the middle of the road, at every speed, and it stays where it is while emergency vehicles are using the road. With three lanes the first vehicle keeps the gap it is already in, and everyone behind it uses the same one.
+- The vehicle keeps its side across the junction.
+- On every new road it checks once whether an empty lane gets it past the queue, for example a free turn lane. It no longer does that away from its own turn right before the junction.
+- Before a turn it only leans to the side its corridor is on anyway.
 
-You may notice that emergency vehicles in a real jam become more assertive than before: cars move further aside, and the later steps come sooner.
+In test sessions with a full set of mods, side changes in slow traffic dropped from 4.9 to about 1 per 100 measurements.
 
-**Fixes**
-- An emergency vehicle stuck at a dead junction could forget that it had just decided to pass on the oncoming side.
+**Green lights only where they belong**
+A slow emergency vehicle at a junction could switch the crossing traffic to green as well. Now all lanes of its own road get green, and nobody else.
+
+**Passing on the oncoming side**
+- After a failed attempt the vehicle really waits before it tries again; before, it went straight back out, sometimes for minutes on the same spot. After a second failure in the same place it waits longer, so the other measures get their turn.
+- It always checks for a gap in the oncoming traffic first.
+- It no longer heads for a free lane and for the oncoming side at the same time.
+
+**Vehicles driving in circles**
+An emergency vehicle or a loaded tow truck that keeps circling on one spot now gets a fresh route after a few laps. We have seen this last up to three minutes.
+
+**Good to know**
+Emergency vehicles use the oncoming side less often than before, and crossing traffic waits while they are at the junction.
 
 **Worth reporting**
 A log with "Verbose logging" switched on, plus roughly where it happened:
-- An emergency vehicle that swings from side to side away from junctions, or stays in a blocked lane although the one next to it is free.
-- A wreck that is never picked up, or a tow truck that stands still with a wreck on its hook. Please say so if it only started with 1.7.
+- The game closes without a message. Please keep the log and do not start the game again before copying it, it is overwritten on every start.
+- An emergency vehicle that changes sides at a junction, or stands for a long time on a road with one lane per direction.
+- A junction where the other directions hardly ever get green.
 </ChangeLog>
 	<!--External link, can be set multiple times. supported types are "discord", "github", "youtube", "twitch", "x", "paypal", "patreon", "buymeacoffee", "kofi", "crowdin", "gitlab", "gofundme"-->
 	<ExternalLink Type="github" Url="https://github.com/BastiAKA/TrafficClearTheWay" />

@@ -37,7 +37,7 @@ Release version: https://mods.paradoxplaza.com/mods/151583/Windows
 	<!--Link to the forum post where the mod can be discussed-->
 	<ForumLink Value="" />
 	<!--Version of the mod-->
-	<ModVersion Value="0.1.15.0" />
+	<ModVersion Value="0.1.16.0" />
 	<!--Recommended version of the base game to use the mod-->
 	<GameVersion Value="1.7.*" />
 	<!--Dependency for the mod, can be set multiple times-->
@@ -46,21 +46,24 @@ Release version: https://mods.paradoxplaza.com/mods/151583/Windows
 	<RequiredDLC Value="" />
 	<!--Change log for new version. Single line or multi line. Supports minimal markdown subset-->
 	<ChangeLog>
-0.1.15.0 - game version 1.7, and emergency vehicles that stick to a decision.
+0.1.16.0 - crash while towing fixed, and one corridor that holds through junctions.
 
-**Needs game version 1.7.** On 1.6 it does not work properly.
+**Crash fixed**
+- The game closed without a message a few seconds after a tow truck hooked a wreck, if somebody sat in the wreck and a companion still wanted to get in. Older versions have this too.
 
 **What changed**
-- An emergency vehicle no longer swings toward its next turn as soon as no car had to move aside for a moment. Known and still open: it can switch sides at junctions and where the number of lanes changes.
-- It only looks for a free lane when its own lane is blocked, and does not turn straight back after changing over.
-- The time it has been stuck no longer starts over after every single car it passes, so the stronger measures are actually reached.
-- Tow trucks heading home respect lanes that an asset closes to maintenance vehicles (new in 1.7).
+- From two lanes up the corridor is in the middle of the road and stays there; the vehicle keeps its side across junctions and on curved roads.
+- On every new road it checks once for an empty lane past the queue.
+- Green lights only for the emergency vehicle's own road, no longer for the crossing traffic.
+- After a failed attempt on the oncoming side it really waits, and it always checks the gap first.
+- Emergency vehicles and loaded tow trucks that circle on one spot get a fresh route.
 
 **What to report**
-Logs/ClearTheWay.log with "Verbose logging" on, plus roughly where it happened.
-- An emergency vehicle that swings from side to side away from junctions, or stays in a blocked lane although the one next to it is free.
-- Emergency vehicles that are now too pushy in normal traffic.
-- A wreck that is never picked up, or a tow truck that stands still with a wreck on its hook.
+Logs/ClearTheWay.log with "Verbose logging" on, plus roughly where it happened. Copy the log before you start the game again, it is overwritten.
+- The game closes without a message.
+- An emergency vehicle that changes sides at a junction, or stands for a long time on a road with one lane per direction.
+- A junction where the other directions hardly ever get green.
+- A line with [circle] in the log although the vehicle was not circling.
 </ChangeLog>
 	<!--External link, can be set multiple times. supported types are "discord", "github", "youtube", "twitch", "x", "paypal", "patreon", "buymeacoffee", "kofi", "crowdin", "gitlab", "gofundme"-->
 	<ExternalLink Type="github" Url="https://github.com/BastiAKA/TrafficClearTheWay" />
