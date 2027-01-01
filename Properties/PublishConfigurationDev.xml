@@ -37,31 +37,31 @@ Release version: https://mods.paradoxplaza.com/mods/151583/Windows
 	<!--Link to the forum post where the mod can be discussed-->
 	<ForumLink Value="" />
 	<!--Version of the mod-->
-	<ModVersion Value="0.1.14.1" />
+	<ModVersion Value="0.1.15.0" />
 	<!--Recommended version of the base game to use the mod-->
-	<GameVersion Value="1.6.*" />
+	<GameVersion Value="1.7.*" />
 	<!--Dependency for the mod, can be set multiple times-->
 	<Dependency Id="" />
 	<!--Required DLC, can be set multiple times. Supported values are "Landmark Buildings", "San Fransisco Set", "Beach Properties", "Urban Promenades", "Modern Architecture"-->
 	<RequiredDLC Value="" />
 	<!--Change log for new version. Single line or multi line. Supports minimal markdown subset-->
 	<ChangeLog>
-0.1.14.1 - a tighter passing manoeuvre, and the performance timers off again.
+0.1.15.0 - game version 1.7, and emergency vehicles that stick to a decision.
 
-**Tow trucks passing a standing wreck**
-- A loaded tow truck now only starts pulling out to pass a wreck when it has stopped and the wreck stands right in front of it. In 0.1.14.0 a truck could start the manoeuvre for a wreck far ahead and then drive on for several hundred metres with its sideways offset.
-- The manoeuvre also ends as soon as the truck has moved well away from the wreck, for example because it turned off, instead of only once the wreck is behind it.
+**Needs game version 1.7.** On 1.6 it does not work properly.
 
-**Performance measurement off by default again**
-The timers in the Performance tab are switched off again by default. If you switched them on yourself, your choice is kept; "All off" turns them off.
-
-Everything else is as in 0.1.14.0: tow trucks drive home past the second wreck of an accident instead of being removed, the accident spot is released after towing, and the main pass is cheaper.
+**What changed**
+- An emergency vehicle keeps its side of the lane for a few seconds after the last car moved aside, instead of swinging over with every car.
+- It only looks for a free lane when its own lane is blocked, and does not turn straight back after changing over.
+- The time it has been stuck no longer starts over after every single car it passes, so the stronger measures are actually reached.
+- Tow trucks heading home respect lanes that an asset closes to maintenance vehicles (new in 1.7).
 
 **What to report**
-Logs/ClearTheWay.log, plus roughly where it happened.
-- A tow truck that stands still with a wreck on its hook, or one that is removed.
-- A tow truck driving along with a sideways offset away from any wreck.
-	</ChangeLog>
+Logs/ClearTheWay.log with "Verbose logging" on, plus roughly where it happened.
+- An emergency vehicle that swings from side to side, or stays in a blocked lane although the one next to it is free.
+- Emergency vehicles that are now too pushy in normal traffic.
+- A wreck that is never picked up, or a tow truck that stands still with a wreck on its hook.
+</ChangeLog>
 	<!--External link, can be set multiple times. supported types are "discord", "github", "youtube", "twitch", "x", "paypal", "patreon", "buymeacoffee", "kofi", "crowdin", "gitlab", "gofundme"-->
 	<ExternalLink Type="github" Url="https://github.com/BastiAKA/TrafficClearTheWay" />
 	<!--Supported values Public, Private, Unlisted-->
