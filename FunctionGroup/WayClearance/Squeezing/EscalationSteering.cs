@@ -59,7 +59,7 @@ namespace ClearTheWay
             s.m_TurnDistance = 0f;
             if (s.m_EmergencySpeed < kOvertakeSlowSpeed)
             {
-                s.m_TurnHint = m_Ctx.LaneChange.GetUpcomingTurn(vehicle, out s.m_TurnDistance);
+                s.m_TurnHint = m_Ctx.LaneChange.GetUpcomingTurn(vehicle, currentLane, out s.m_TurnDistance);
             }
             // LATCHED, like the hug further down - and for a harder reason. The raw push count
             // flickers 0<->n as single cars enter and leave the corridor window, and this flag
@@ -91,7 +91,12 @@ namespace ClearTheWay
             // While the corridor IS working the responder stays in the middle gap all the way
             // to the front and turns from there (the classic Rettungsgasse picture) - the turn
             // lean below only takes over when no corridor is forming around it.
-            s.m_TurnLean = s.m_ApproachingTurn && !s.m_CorridorWorking;
+            // And it only leans toward the side its gap is on anyway - the seam on a wide road, the
+            // corridor side on a single lane. A lean to the other side is undone again by the very
+            // next car that gets pushed: the responder swings over and back right before the turn,
+            // and on a single lane there is not even a turn lane to lean toward.
+            float gapSide = m_Corridor.ChannelHugDir != 0f ? m_Corridor.ChannelHugDir : -side;
+            s.m_TurnLean = s.m_ApproachingTurn && !s.m_CorridorWorking && s.m_TurnHint == gapSide;
             // The German corridor rule sends the emergency vehicle to the LEFT (-side). When
             // there is no drivable same-direction lane on that side - a tram median, a wall,
             // or the leftmost lane against the kerb - hugging further left cannot help a
@@ -149,19 +154,19 @@ namespace ClearTheWay
                 s.m_EmergencySpeed < kOvertakeSlowSpeed &&
                 frame >= s.m_PreviousStuck.m_NextOvertakeFrame &&
                 !m_ForcedChanges.ContainsKey(vehicle) &&
-                m_Ctx.LaneChange.TryOvertakeLaneChange(vehicle, ref currentLane, frame, s.m_TurnHint,
-                    relaxDensity: s.m_StuckEscape || freeLaneDir != 0f, preferDir: freeLaneDir))
+                // A committed free lane decides the direction, not the turn: steering already leans
+                // toward it, and a lane change the other way would be the two halves of one
+                // maneuver pulling apart. FindFreeLaneDir has taken the turn into account.
+                m_Ctx.LaneChange.TryOvertakeLaneChange(vehicle, ref currentLane, frame, freeLaneDir != 0f ? 0 : s.m_TurnHint,
+                    relaxDensity: s.m_StuckEscape || freeLaneDir != 0f, preferDir: freeLaneDir, preferredOnly: !s.m_StuckEscape))
             {
-                // Into the state copy this pass already carries, NOT into a fresh read: the hug
-                // latch a few lines below writes s.m_PreviousStuck back, and with a separate copy
-                // that write restored the OLD m_NextOvertakeFrame. A responder that had just
-                // forced a lane change was therefore free to force another on the next tick
-                // whenever its corridor was pushing - which is most of the time it overtakes at
-                // all, so the cooldown that is supposed to keep the maneuver committed was
-                // effectively absent exactly when it mattered.
-                s.m_PreviousStuck.m_NextOvertakeFrame = frame + kOvertakeCooldown;
-                s.m_PreviousStuck.m_LastSeenFrame = frame;
-                m_StuckStates[vehicle] = s.m_PreviousStuck;
+                // Into the LIVE record and the copy alike. The copy alone would be lost, and writing
+                // the whole copy back would undo what the oncoming stage stored this tick.
+                m_StuckStates.TryGetValue(vehicle, out StuckState live);
+                live.m_NextOvertakeFrame = frame + kOvertakeCooldown;
+                live.m_LastSeenFrame = frame;
+                m_StuckStates[vehicle] = live;
+                s.m_PreviousStuck.m_NextOvertakeFrame = live.m_NextOvertakeFrame;
                 s.m_Changed = true;
             }
 
@@ -190,12 +195,17 @@ namespace ClearTheWay
             // engaged for ~2s after the last actual push so it holds a steady line.
             if (s.m_Pushed > 0 && s.m_OncomingState == 0)
             {
-                s.m_PreviousStuck.m_HugUntilFrame = frame + kHugHoldFrames;
-                m_StuckStates[vehicle] = s.m_PreviousStuck;
+                m_StuckStates.TryGetValue(vehicle, out StuckState live); // live, see above
+                live.m_HugUntilFrame = frame + kHugHoldFrames;
+                m_StuckStates[vehicle] = live;
+                s.m_PreviousStuck.m_HugUntilFrame = live.m_HugUntilFrame;
             }
             bool hugActive = s.m_Pushed > 0 || s.m_Evade >= EvadeStage.Hard || frame < s.m_PreviousStuck.m_HugUntilFrame;
             s.m_LateralSteered = s.m_OncomingState > 0;
-            if (s.m_OncomingState == 0 && !s.m_EvadeSideBlocked && !s.m_TurnLean && hugActive && s.m_CanManeuver && !s.m_NearArrivalTarget)
+            // The walled-off corridor side only matters to a responder that hugs TOWARD it; one
+            // threading the seam on its other side has nothing to do with that wall.
+            bool hugBlocked = s.m_EvadeSideBlocked && (m_Corridor.ChannelHugDir == 0f || m_Corridor.ChannelHugDir == -side);
+            if (s.m_OncomingState == 0 && !hugBlocked && !s.m_TurnLean && hugActive && s.m_CanManeuver && !s.m_NearArrivalTarget)
             {
                 // While actually PASSING a blocker (squeeze latched or IgnoreBlocker set),
                 // swing out wider than the normal evade line: the vehicle visibly arcs around
@@ -225,6 +235,13 @@ namespace ClearTheWay
                 // but at cruising speed the corridor ahead has seconds to part - it only needs
                 // to SHADE left, not ride the median at 120 km/h.
                 meters *= math.clamp(1f - (s.m_EmergencySpeed - kHugTaperStartSpeed) / kHugTaperRange, kHugMinScale, 1f);
+                // ON the seam, not across it: from either lane beside it that is half a lane width,
+                // so everyone threads the same line and changing lanes across the gap is no
+                // sideways move at all. Only while passing a blocker may it swing wider.
+                if (m_Corridor.ChannelHugDir != 0f && m_Corridor.FreeLaneDir == 0f && !passingBlocker)
+                {
+                    meters = math.min(meters, m_Ctx.PrefabGeometry.LaneWidth(currentLane.m_Lane) * 0.5f);
+                }
                 meters = math.min(meters, m_Ctx.PrefabGeometry.MaxLateralMeters(vehicle));
                 float units = meters / m_Ctx.PrefabGeometry.LateralSlack(vehicle, currentLane.m_Lane);
                 float target = hugDir * units;

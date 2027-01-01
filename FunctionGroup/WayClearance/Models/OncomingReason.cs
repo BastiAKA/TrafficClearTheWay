@@ -32,6 +32,10 @@ namespace ClearTheWay
         Blocked = 3,
 
         /// <summary>Out there now, or merging back off it.</summary>
-        Active = 4
+        Active = 4,
+
+        /// <summary>Nothing standing ahead on the own lane, so there is nothing to pass. The same
+        /// test ends a running pass; starting one against it only swung out to come straight back.</summary>
+        NoQueue = 5
     }
 }

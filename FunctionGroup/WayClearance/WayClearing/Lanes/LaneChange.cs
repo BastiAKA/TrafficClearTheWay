@@ -61,10 +61,15 @@ namespace ClearTheWay.FunctionGroup.WayClearance.WayClearing.LanePathFinding
         /// distance: -1 = left, +1 = right, 0 = none. Lets a stuck emergency vehicle move
         /// into the lane it needs for its turn even against traffic, so it does not starve
         /// in a straight lane while its route wants to turn.
+        /// The distance includes what is left of the CURRENT lane. It used to start at the first
+        /// navigation lane, so a turn at the next junction was "0 m away" along the whole road
+        /// leading to it and the responder leaned toward it from the first metre.
         /// </summary>
-        public int GetUpcomingTurn(Entity vehicle, out float distance)
+        public int GetUpcomingTurn(Entity vehicle, CarCurrentLane currentLane, out float distance)
         {
-            distance = 0f;
+            distance = Lookups.TryGetComponent(currentLane.m_Lane, out Curve currentCurve)
+                ? currentCurve.m_Length * math.abs(currentLane.m_CurvePosition.z - currentLane.m_CurvePosition.x)
+                : 0f;
             if (!Lookups.TryGetBuffer(vehicle, out DynamicBuffer<CarNavigationLane> navLanes, isReadOnly: true))
             {
                 return 0;
@@ -94,15 +99,15 @@ namespace ClearTheWay.FunctionGroup.WayClearance.WayClearing.LanePathFinding
             return 0;
         }
 
-        public bool TryOvertakeLaneChange(Entity vehicle, ref CarCurrentLane currentLane, uint frame, int turnHint, bool relaxDensity = false, float preferDir = 0f)
+        public bool TryOvertakeLaneChange(Entity vehicle, ref CarCurrentLane currentLane, uint frame, int turnHint, bool relaxDensity = false, float preferDir = 0f, bool preferredOnly = false)
         {
             using (ModProfiler.Sample(Profiling, "LaneChange"))
             {
-                return TryOvertakeLaneChangeImpl(vehicle, ref currentLane, frame, turnHint, relaxDensity, preferDir);
+                return TryOvertakeLaneChangeImpl(vehicle, ref currentLane, frame, turnHint, relaxDensity, preferDir, preferredOnly);
             }
         }
 
-        private bool TryOvertakeLaneChangeImpl(Entity vehicle, ref CarCurrentLane currentLane, uint frame, int turnHint, bool relaxDensity = false, float preferDir = 0f)
+        private bool TryOvertakeLaneChangeImpl(Entity vehicle, ref CarCurrentLane currentLane, uint frame, int turnHint, bool relaxDensity = false, float preferDir = 0f, bool preferredOnly = false)
         {
             if (currentLane.m_ChangeLane != Entity.Null ||
                 (currentLane.m_LaneFlags & (CarLaneFlags.FixedLane | CarLaneFlags.Roundabout | CarLaneFlags.ParkingSpace | CarLaneFlags.Area | CarLaneFlags.TransformTarget | CarLaneFlags.EndReached | CarLaneFlags.EndOfPath)) != 0)
@@ -164,7 +169,9 @@ namespace ClearTheWay.FunctionGroup.WayClearance.WayClearing.LanePathFinding
                 // reached in steps. Density is relaxed by the caller, not ignored: the point is
                 // that the target really is emptier, and the clear-around check still applies.
                 first = preferDir < 0f ? leftIndex : rightIndex;
-                second = preferDir < 0f ? rightIndex : leftIndex;
+                // ...and with preferredOnly ONLY that way: a responder committed to the free lane
+                // on its left has no business changing right because the left was blocked just now.
+                second = preferredOnly ? -1 : (preferDir < 0f ? rightIndex : leftIndex);
             }
             else
             {

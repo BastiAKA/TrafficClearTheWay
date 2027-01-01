@@ -37,6 +37,8 @@ namespace ClearTheWay.FunctionGroup.GeneralImprovements
         private readonly WayClearanceContext m_Ctx;
         private EntityManager EntityManager => m_Ctx.EntityManager;
 
+        private readonly List<Entity> m_RigMembers = new List<Entity>(4);
+
         public WreckClearing(WayClearanceContext ctx)
         {
             m_Ctx = ctx;
@@ -176,12 +178,13 @@ namespace ClearTheWay.FunctionGroup.GeneralImprovements
             // move aside too - otherwise the trailer stays where it crashed and keeps the
             // lane blocked ("Aufräumtool hat den Hänger vergessen"). Line each one up behind
             // the moved wreck on the outer lane, keeping its original hitch distance.
-            if (Lookups.TryGetBuffer(wreck, out DynamicBuffer<LayoutElement> layout, isReadOnly: true))
+            RigMembers.Copy(wreck, m_RigMembers); // a copy: the loop below changes entities
+            if (m_RigMembers.Count != 0)
             {
                 float3 newForward = math.forward(wreckTransform.m_Rotation);
-                for (int i = 0; i < layout.Length; i++)
+                for (int i = 0; i < m_RigMembers.Count; i++)
                 {
-                    Entity member = layout[i].m_Vehicle;
+                    Entity member = m_RigMembers[i];
                     if (member == wreck || member == Entity.Null || !EntityManager.Exists(member) ||
                         Lookups.HasComponent<Deleted>(member) ||
                         !Lookups.TryGetComponent(member, out Transform memberTransform))

@@ -28,8 +28,17 @@ namespace ClearTheWay.FunctionGroup.WayClearance
     ///
     /// The plan is computed from the SEGMENT rather than from a responder lane, so a convoy of
     /// ambulances all thread the same gap instead of each opening its own. It is cached per
-    /// (segment, direction) because it only changes when the road is rebuilt - without the cache
+    /// lane group because it only changes when the road is rebuilt - without the cache
     /// the full sub-lane scan ran per responder per tick and cost several ms at ~170 sirens.
+    ///
+    /// WHICH LANES ARE "THE CARRIAGEWAY" is the part that has to be right, because everything
+    /// else is counted from it. "All car lanes of the owner with the same Invert flag" is NOT it:
+    ///  - a JUNCTION owns the connection lanes of every approach, none of them flagged Invert, so
+    ///    the crossing traffic counted as parallel lanes and the responder's side came out of an
+    ///    arbitrary buffer index - the side changes at junctions;
+    ///  - a CURVED road is split lengthwise into two halves, both owned by the same edge, so two
+    ///    lanes counted as four and the "middle" seam sat between the halves.
+    /// See <see cref="TryGetLaneGroup"/>.
     /// </summary>
     internal sealed class ChannelPlanner
     {
@@ -39,16 +48,47 @@ namespace ClearTheWay.FunctionGroup.WayClearance
 
 
 
-        /// <summary>Per-(segment, direction) plan cache - see the class summary for why.</summary>
-        private readonly Dictionary<(Entity, bool), ChannelPlan> m_ChannelCache = new();
-        private readonly List<(Entity, bool)> m_ChannelCachePrune = new();
+        /// <summary>Plan cache per lane group: (owner, group id, junction lane?, inverted).</summary>
+        private readonly Dictionary<(Entity m_Owner, uint m_Group, bool m_Junction, bool m_Inverted), ChannelPlan> m_ChannelCache = new();
+        private readonly List<(Entity m_Owner, uint m_Group, bool m_Junction, bool m_Inverted)> m_ChannelCachePrune = new();
+        private readonly List<float> m_LateralSort = new List<float>(8);
         private const uint kChannelCacheTtl = 256u; // recompute a segment plan at most this often (~4s)
 
-        /// <summary>Set while the responder is on a wide road running the central channel: the
-        /// direction (physical +1 right / -1 left) it hugs to thread the middle seam. 0 means
-        /// classic single-seam mode, where the responder hugs the corridor side instead.</summary>
+        /// <summary>Set while the responder threads a middle seam (or carries one through a
+        /// junction): the direction (physical +1 right / -1 left) it hugs. 0 means classic
+        /// single-seam mode, where the responder hugs the corridor side instead.</summary>
         private float m_ChannelHugDir;
         public float ChannelHugDir => m_ChannelHugDir;
+
+        /// <summary>The corridor build decided the side from the road itself.</summary>
+        public void SteerToward(float hug)
+        {
+            m_ChannelHugDir = hug;
+        }
+
+        /// <summary>The side this responder hugged last, 0 when it has none yet.</summary>
+        public float HeldHug(Entity vehicle)
+        {
+            return m_Ctx.States.Stuck.TryGetValue(vehicle, out StuckState st) ? st.m_HeldHug : 0f;
+        }
+
+        /// <summary>Remembers the side for the next junction / road. Written only on a change,
+        /// which is rare - this runs for every responder every tick.</summary>
+        public void HoldHug(Entity vehicle, float hug)
+        {
+            if (!m_Ctx.States.Stuck.TryGetValue(vehicle, out StuckState st) || st.m_HeldHug == hug)
+            {
+                return;
+            }
+            st.m_HeldHug = hug;
+            m_Ctx.States.Stuck[vehicle] = st;
+        }
+
+        /// <summary>A connection lane inside a junction, as opposed to a lane along a road.</summary>
+        public static bool IsJunctionLane(Entity lane)
+        {
+            return Lookups.TryGetComponent(lane, out Owner owner) && Lookups.HasComponent<Game.Net.Node>(owner.m_Owner);
+        }
 
         /// <summary>Physical direction (+1 right / -1 left) toward a same-direction lane that is
         /// EMPTY ahead of the responder, 0 when there is none. See FindFreeLaneDir.</summary>
@@ -106,13 +146,26 @@ namespace ClearTheWay.FunctionGroup.WayClearance
             // hysteresis below, not by this lock.
             bool locked = (held == CorridorShape.Channel || held == CorridorShape.FreeLane) &&
                           frame < st.m_ShapeUntilFrame && !desperate;
+            // ONE DECISION PER ROAD. Entering a new road is where the lanes change - turn bays
+            // begin at the junction approach, and that is exactly where driving past the queue on
+            // an empty lane beats the corridor. So there, and only there, a working corridor is
+            // allowed one fresh look. Inside a junction nothing is decided at all.
+            Entity segment = Entity.Null;
+            if (!IsJunctionLane(currentLane.m_Lane) && Lookups.TryGetComponent(currentLane.m_Lane, out Owner laneOwner))
+            {
+                segment = laneOwner.m_Owner;
+            }
+            if (segment != Entity.Null && segment != st.m_ShapeSegment)
+            {
+                locked = false;
+            }
 
             // Neither wide-road shape applies on a roundabout ring (the ring sweep has its own,
             // inverted rule) or when the player has not asked for parallel lanes to be cleared.
             if (onRing || !setting.ClearParallelLanes)
             {
                 ReleaseFreeLane(vehicle);
-                return CommitShape(vehicle, CorridorShape.Classic, frame);
+                return CommitShape(vehicle, CorridorShape.Classic, frame, segment);
             }
 
             // SPEED GATE WITH HYSTERESIS: entering a wide-road shape needs kChannelMaxSpeed,
@@ -124,7 +177,7 @@ namespace ClearTheWay.FunctionGroup.WayClearance
             if (emergencySpeed >= leaveSpeed)
             {
                 ReleaseFreeLane(vehicle);
-                return CommitShape(vehicle, CorridorShape.Classic, frame);
+                return CommitShape(vehicle, CorridorShape.Classic, frame, segment);
             }
 
             // A corridor that is actually working keeps its shape, full stop. Only a committed
@@ -145,29 +198,32 @@ namespace ClearTheWay.FunctionGroup.WayClearance
             // next to open asphalt - and then hold it there, because a pushing channel counts as a
             // working corridor and that suppresses the very lane change that would have used the
             // free lane. FindFreeLaneDir sets, keeps or releases m_FreeLaneDir.
-            FindFreeLaneDir(vehicle, currentLane.m_Lane, currentLane.m_CurvePosition.x,
-                currentLane.m_CurvePosition.z < currentLane.m_CurvePosition.x);
+            FindFreeLaneDir(vehicle, currentLane);
             if (m_FreeLaneDir != 0f)
             {
                 // Lean toward it while the change is still pending: the hug reuses the channel's
                 // steering path, so pointing it at the free lane has the responder easing over
                 // instead of into the middle of the queue.
                 m_ChannelHugDir = m_FreeLaneDir;
-                return CommitShape(vehicle, CorridorShape.FreeLane, frame);
+                return CommitShape(vehicle, CorridorShape.FreeLane, frame, segment);
             }
             // Either nothing was committed, or the lane a committed plan was heading for has
             // filled up. Both mean: plan afresh, and on a wide road that is the channel.
-            return CommitShape(vehicle, CorridorShape.Channel, frame);
+            return CommitShape(vehicle, CorridorShape.Channel, frame, segment);
         }
 
         /// <summary>Records the chosen shape and (re)starts its dwell. Re-reads the state rather
         /// than taking a copy, because FindFreeLaneDir may have written the free-lane latch in
         /// between.</summary>
-        private CorridorShape CommitShape(Entity vehicle, CorridorShape shape, uint frame)
+        private CorridorShape CommitShape(Entity vehicle, CorridorShape shape, uint frame, Entity segment)
         {
             m_Ctx.States.Stuck.TryGetValue(vehicle, out StuckState st);
             st.m_Shape = (byte)shape;
             st.m_ShapeUntilFrame = frame + kShapeCommitFrames;
+            if (segment != Entity.Null)
+            {
+                st.m_ShapeSegment = segment;
+            }
             st.m_LastSeenFrame = frame;
             m_Ctx.States.Stuck[vehicle] = st;
             return shape;
@@ -177,12 +233,12 @@ namespace ClearTheWay.FunctionGroup.WayClearance
         /// Keeps the current shape decision alive for another dwell. Called every tick the
         /// corridor is actually moving traffic, which is what turns the dwell from a countdown
         /// into "held for as long as the Rettungsgasse is being maintained".
-        /// Works on the caller's state copy so the later latch writes of the same tick (hug,
-        /// overtake cooldown) carry the refresh along instead of overwriting it.
+        /// Works on the LIVE record: the caller's snapshot is older than the oncoming stage of
+        /// the same tick, and writing it back would undo what that stage has just stored.
         /// </summary>
-        public void RefreshShapeCommitment(Entity vehicle, ref StuckState st, uint frame)
+        public void RefreshShapeCommitment(Entity vehicle, uint frame)
         {
-            if (st.m_Shape == 0)
+            if (!m_Ctx.States.Stuck.TryGetValue(vehicle, out StuckState st) || st.m_Shape == 0)
             {
                 return;
             }
@@ -307,21 +363,35 @@ namespace ClearTheWay.FunctionGroup.WayClearance
         /// Otherwise only a scan that actually RAN over the candidates and found nothing usable
         /// gives the choice up.
         /// </remarks>
-        public float FindFreeLaneDir(Entity vehicle, Entity refLane, float curvePosition, bool inverted)
+        public float FindFreeLaneDir(Entity vehicle, CarCurrentLane currentLane)
         {
-            if (!Lookups.TryGetComponent(refLane, out Owner refLaneOwner) ||
-                !Lookups.TryGetComponent(refLane, out Game.Net.CarLane refLaneCarLane))
+            Entity refLane = currentLane.m_Lane;
+            float curvePosition = currentLane.m_CurvePosition.x;
+            bool inverted = currentLane.m_CurvePosition.z < currentLane.m_CurvePosition.x;
+            // Out on the oncoming side (or coming back from it) that IS the plan. No second one.
+            if (m_Ctx.States.Stuck.TryGetValue(vehicle, out StuckState oncoming) &&
+                (oncoming.m_OncMerging || m_SimulationSystem.frameIndex < oncoming.m_OncomingActiveUntil))
+            {
+                ReleaseFreeLane(vehicle);
+                return 0f;
+            }
+            // Inside a junction there is nothing to scan: the lanes beside ours lead somewhere
+            // else. Keep whatever was committed before it - see the remarks above.
+            if (IsJunctionLane(refLane))
+            {
+                return 0f;
+            }
+            if (!TryGetLaneGroup(refLane, out var group))
             {
                 ReleaseFreeLane(vehicle); // not a road lane we can reason about - no free lane here
                 return 0f;
             }
-            Entity owner = refLaneOwner.m_Owner;
-            bool laneInverted = (refLaneCarLane.m_Flags & Game.Net.CarLaneFlags.Invert) != 0;
-            ChannelPlan plan = GetChannelPlan(owner, laneInverted);
+            Entity owner = group.m_Owner;
+            ChannelPlan plan = GetPlan(group);
             // m_Lanes is only ordered physical left->right once the plan is a real channel plan.
             // Definitive, not "cannot judge": this stretch of road has no second lane in our
             // direction, so there is nothing to commit to - see the remarks above.
-            if (plan == null || !plan.m_IsChannel)
+            if (!plan.m_IsChannel)
             {
                 ReleaseFreeLane(vehicle);
                 return 0f;
@@ -352,7 +422,7 @@ namespace ClearTheWay.FunctionGroup.WayClearance
             // position, so it would count itself whenever it is slow. Not "subtract one if slow":
             // refLane is not always the lane the responder sits in, and there the subtraction
             // would hide a real blocker.
-            int ownAhead = m_Ctx.Geometry.LaneVehiclesAhead(refLane, curvePosition, inverted, kFreeLaneFlowSpeed, kFreeLaneClearMeters, vehicle);
+            int ownAhead = StandingAhead(group, plan, refPos, curvePosition, inverted, vehicle);
             if (ownAhead <= 0)
             {
                 // Own lane clear: nothing to plan. If a commitment was running it has done its job
@@ -387,6 +457,14 @@ namespace ClearTheWay.FunctionGroup.WayClearance
             // right-hand traffic) on a tie - that is where an empty lane usually is, and it keeps
             // the responder away from oncoming traffic.
             float kerbDir = m_Ctx.CityConfiguration.leftHandTraffic ? -1f : 1f;
+            // Right before its own turn the responder must not START a run to the far side of the
+            // road: it would only have to come all the way back. A run already under way is kept.
+            float turnAwayDir = 0f;
+            if (!latched)
+            {
+                int turn = m_Ctx.LaneChange.GetUpcomingTurn(vehicle, currentLane, out float turnDistance);
+                turnAwayDir = turnDistance <= kTurnApproachDist ? -turn : 0f;
+            }
             int reach = plan.m_Lanes.Count - 1;
             for (int c = 0; c < reach * 2; c++)
             {
@@ -402,6 +480,10 @@ namespace ClearTheWay.FunctionGroup.WayClearance
                 {
                     d = c / 2 + 1;
                     dir = (c % 2 == 0) ? kerbDir : -kerbDir;
+                }
+                if (turnAwayDir != 0f && dir == turnAwayDir)
+                {
+                    continue;
                 }
                 int candidatePos = refPos + (int)(dir * d);
                 if (candidatePos < 0 || candidatePos >= plan.m_Lanes.Count)
@@ -430,7 +512,7 @@ namespace ClearTheWay.FunctionGroup.WayClearance
                 {
                     continue;
                 }
-                int ahead = m_Ctx.Geometry.LaneVehiclesAhead(candidate, curvePosition, inverted, kFreeLaneFlowSpeed, kFreeLaneClearMeters);
+                int ahead = StandingAhead(group, plan, candidatePos, curvePosition, inverted, Entity.Null);
                 bool usable = latched && dir == freeLatch.m_FreeLaneDir
                     ? ahead <= kFreeLaneReleaseVehicles
                     : ahead == 0;
@@ -460,6 +542,40 @@ namespace ClearTheWay.FunctionGroup.WayClearance
             return 0f;
         }
 
+        /// <summary>
+        /// Standing vehicles within kFreeLaneClearMeters ahead on lane <paramref name="pos"/> of
+        /// the plan, looking past the middle of a curved road into its second half. Without that a
+        /// lane counted as free because OUR half of it was, with the queue starting right behind
+        /// the split - and the free-lane plan collapsed the moment the responder got there.
+        /// </summary>
+        private int StandingAhead(in (Entity m_Owner, uint m_Group, bool m_Junction, bool m_Inverted) group, ChannelPlan plan, int pos,
+            float curvePosition, bool inverted, Entity exclude)
+        {
+            Entity lane = plan.m_Lanes[pos];
+            int count = m_Ctx.Geometry.LaneVehiclesAhead(lane, curvePosition, inverted, kFreeLaneFlowSpeed, kFreeLaneClearMeters, exclude);
+            // Lane curves run in travel direction, road segments in edge direction: 0 then 2 for
+            // the normal lanes, 2 then 0 for the inverted ones. An unsplit road is segment 0 only.
+            uint lastSegment = group.m_Inverted ? 0u : 2u;
+            if (inverted || group.m_Group >> 8 == lastSegment || !Lookups.TryGetComponent(lane, out Curve curve))
+            {
+                return count;
+            }
+            float remaining = curve.m_Length * (1f - curvePosition);
+            if (remaining >= kFreeLaneClearMeters)
+            {
+                return count;
+            }
+            ChannelPlan next = GetPlan((group.m_Owner, (lastSegment << 8) | (group.m_Group & 0xFFu), false, group.m_Inverted));
+            if (!next.m_IsChannel || next.m_Lanes.Count != plan.m_Lanes.Count ||
+                !Lookups.TryGetComponent(next.m_Lanes[pos], out Curve nextCurve))
+            {
+                return count;
+            }
+            // A negative start position puts the remaining metres of this half in front of it.
+            float start = -remaining / math.max(1f, nextCurve.m_Length);
+            return count + m_Ctx.Geometry.LaneVehiclesAhead(next.m_Lanes[pos], start, false, kFreeLaneFlowSpeed, kFreeLaneClearMeters, exclude);
+        }
+
         /// <summary>Drops cached plans for segments no responder has driven for a while. The TTL
         /// inside GetChannelPlan handles road edits; this just bounds the cache.</summary>
         public void Prune(uint frame)
@@ -469,7 +585,7 @@ namespace ClearTheWay.FunctionGroup.WayClearance
                 return;
             }
             m_ChannelCachePrune.Clear();
-            foreach (KeyValuePair<(Entity, bool), ChannelPlan> entry in m_ChannelCache)
+            foreach (var entry in m_ChannelCache)
             {
                 if (frame - entry.Value.m_Frame > 2048u)
                 {
@@ -493,130 +609,266 @@ namespace ClearTheWay.FunctionGroup.WayClearance
         }
 
         /// <summary>
-        /// Central-channel corridor for wide roads (>= kChannelMinLanes same-direction lanes):
-        /// the road parts around a CENTRAL seam instead of one pinned to the far-left edge.
-        /// Lanes left of the seam clear physically left, lanes right clear physically right,
-        /// with the offset growing toward the edges (graduated cascade) so the middle seam
-        /// opens even when the road is packed solid. The seam is derived from the SEGMENT (its
-        /// same-direction lane count), not from the responder's own lane, so every responder on
-        /// the segment threads the identical seam - a cluster of ambulances shares one corridor.
-        /// Returns false for narrow roads so the caller falls back to the classic left seam.
-        /// When computeHug is true (the responder's CURRENT lane), sets m_ChannelHugDir so it
-        /// hugs toward the seam.
+        /// Central-channel corridor (>= kChannelMinLanes lanes side by side): the road parts
+        /// around a seam in the MIDDLE. Lanes left of it clear physically left, lanes right of it
+        /// clear right, with the offset growing toward the edges (graduated cascade) so the seam
+        /// opens even when the road is packed solid. The seam belongs to the ROAD, not to the
+        /// responder's lane, so a cluster of ambulances shares one corridor.
+        ///
+        /// <paramref name="wholeCarriageway"/> = false is the light version for a fast responder
+        /// or the far field: only the two rows at the seam, by the ordinary distance - or, when the
+        /// responder's lane does not touch the seam, just its own row, by that row's full offset,
+        /// so it passes on the seam side of it. SAME directions as the full one - that is the point.
+        /// It used to be a different corridor (gap left of the responder's own lane), so every
+        /// car was first sent one way and then, as the responder slowed or came closer, the other.
+        ///
+        /// <paramref name="hug"/> goes in as the side the responder comes from and out as the side
+        /// it threads the seam on here. Returns false when there is no second lane - the caller
+        /// falls back to the classic seam.
         /// </summary>
-        public bool AddCentralChannel(Entity refLane, float minPos, bool inverted, float startOffset, bool computeHug)
+        public bool AddCentralChannel(Entity refLane, float minPos, bool inverted, float startOffset, bool wholeCarriageway, ref float hug)
         {
-            if (!Lookups.TryGetComponent(refLane, out Owner refLaneOwner) ||
-                !Lookups.TryGetComponent(refLane, out Game.Net.CarLane refLaneCarLane))
+            ChannelPlan plan = GetChannelPlan(refLane);
+            if (plan == null || !plan.m_IsChannel)
             {
                 return false;
             }
-            Entity owner = refLaneOwner.m_Owner;
-            bool laneInverted = (refLaneCarLane.m_Flags & Game.Net.CarLaneFlags.Invert) != 0;
-            ChannelPlan plan = m_Ctx.Channel.GetChannelPlan(owner, laneInverted);
-            if (plan == null || !plan.m_IsChannel)
-            {
-                return false; // narrow road (or no lane group) - caller uses the classic left seam
-            }
+            int refPos = plan.m_Lanes.IndexOf(refLane); // -1 for a master lane: lane not chosen yet
+            HoldSeam(plan, refPos, hug);
+            bool all = wholeCarriageway || refPos < 0;
+            bool atSeam = refPos == plan.m_Seam || refPos == plan.m_Seam + 1;
             for (int p = 0; p < plan.m_Lanes.Count; p++)
             {
                 Entity lane = plan.m_Lanes[p];
+                if (!all && p != refPos && !(atSeam && (p == plan.m_Seam || p == plan.m_Seam + 1)))
+                {
+                    continue;
+                }
                 if (!EntityManager.Exists(lane))
                 {
                     continue; // stale cached lane (road rebuilt) - skip until the TTL refresh
                 }
-                m_Ctx.Corridor.AddCorridorLane(lane, minPos, plan.m_PushDir[p], inverted, startOffset, onPath: true, pushMeters: plan.m_PushMeters[p]);
+                m_Ctx.Corridor.AddCorridorLane(lane, minPos, plan.m_PushDir[p], inverted, startOffset,
+                    onPath: all || p == refPos, pushMeters: wholeCarriageway || (!all && !atSeam) ? plan.m_PushMeters[p] : 0f);
             }
-            if (computeHug)
+            if (refPos >= 0)
             {
-                int refPos = plan.m_Lanes.IndexOf(refLane);
-                if (refPos >= 0)
-                {
-                    // Thread the seam: hug toward it - physical right if left of the seam, else left.
-                    m_ChannelHugDir = refPos <= plan.m_Seam ? 1f : -1f;
-                }
+                // Thread the seam: physical right if left of it, else left.
+                hug = refPos <= plan.m_Seam ? 1f : -1f;
             }
             return true;
         }
 
-        /// <summary>Cached per-(segment, direction) channel plan; recomputed at most once per
-        /// kChannelCacheTtl frames. Shared by every responder on the segment, which is what makes
-        /// the wide-road channel affordable (the SubLane scan used to run per responder per tick).</summary>
-        public ChannelPlan GetChannelPlan(Entity owner, bool laneInverted)
+        /// <summary>
+        /// Keeps the seam where it is while responders are using this road, and places it when the
+        /// first one arrives. An even lane count has exactly one middle. An odd one has two
+        /// equally central gaps, and there the responder's own line decides: a turn bay added on
+        /// the left moves every lane one place to the right, and a seam counted from the edge
+        /// would jump over the responder right at the junction approach.
+        /// </summary>
+        private void HoldSeam(ChannelPlan plan, int refPos, float hug)
         {
             uint frame = m_SimulationSystem.frameIndex;
-            (Entity, bool) key = (owner, laneInverted);
-            if (m_ChannelCache.TryGetValue(key, out ChannelPlan plan) && frame - plan.m_Frame < kChannelCacheTtl)
+            if (plan.m_SeamUsedFrame == 0u || frame - plan.m_SeamUsedFrame > kSeamHoldFrames)
+            {
+                int seam = DefaultSeam(plan.m_Lanes.Count);
+                if (refPos >= 0 && hug != 0f)
+                {
+                    int carried = hug > 0f ? refPos : refPos - 1;
+                    if (IsCentralSeam(carried, plan.m_Lanes.Count))
+                    {
+                        seam = carried;
+                    }
+                }
+                if (seam != plan.m_Seam)
+                {
+                    PlaceSeam(plan, seam);
+                }
+            }
+            if (refPos >= 0)
+            {
+                plan.m_SeamUsedFrame = frame; // a master lane only previews the seam, it does not claim it
+            }
+        }
+
+        /// <summary>The middle gap; of two equally central ones the corridor side (left in
+        /// right-hand traffic), which on three lanes is the textbook "left lane left, everyone
+        /// else right" and the same gap the classic seam opens.</summary>
+        private int DefaultSeam(int lanes)
+        {
+            return m_Ctx.CityConfiguration.leftHandTraffic ? (lanes - 1) / 2 : lanes / 2 - 1;
+        }
+
+        private static bool IsCentralSeam(int seam, int lanes)
+        {
+            return seam >= lanes / 2 - 1 && seam <= (lanes - 1) / 2;
+        }
+
+        /// <summary>Gives every lane its direction away from the seam and its graduated offset.</summary>
+        private static void PlaceSeam(ChannelPlan plan, int seam)
+        {
+            plan.m_Seam = seam;
+            plan.m_PushDir.Clear();
+            plan.m_PushMeters.Clear();
+            int n = plan.m_Lanes.Count;
+            for (int p = 0; p < n; p++)
+            {
+                bool leftOfSeam = p <= seam;
+                int d = leftOfSeam ? seam - p : p - (seam + 1);
+                float meters = kChannelBaseMeters + kChannelStepMeters * d;
+                // The outermost lane on each side may reach onto a shoulder/parking strip when
+                // one is there - the AI never treats a parked car as a hard blocker, so the
+                // extra room is safe to use and spreads the pack further.
+                if (p == 0)
+                {
+                    meters += plan.m_LeftShoulder;
+                }
+                else if (p == n - 1)
+                {
+                    meters += plan.m_RightShoulder;
+                }
+                plan.m_PushDir.Add(leftOfSeam ? -1f : 1f); // physical left / right (positive lanePos = right)
+                plan.m_PushMeters.Add(meters);
+            }
+        }
+
+        /// <summary>
+        /// Which lanes belong together? Along a road: the same carriageway of the same lengthwise
+        /// half (m_CarriagewayGroup carries both). In a junction: the same slave group, i.e. the
+        /// parallel lanes of ONE movement; a single connection lane has no group and no plan.
+        /// Driveway connections are nobody's neighbour.
+        /// </summary>
+        private static bool TryGetLaneGroup(Entity lane, out (Entity m_Owner, uint m_Group, bool m_Junction, bool m_Inverted) group)
+        {
+            group = default;
+            if (!Lookups.TryGetComponent(lane, out Owner owner) ||
+                !Lookups.TryGetComponent(lane, out Game.Net.CarLane carLane) ||
+                (carLane.m_Flags & Game.Net.CarLaneFlags.SideConnection) != 0)
+            {
+                return false;
+            }
+            bool inverted = (carLane.m_Flags & Game.Net.CarLaneFlags.Invert) != 0;
+            if (Lookups.HasComponent<EdgeLane>(lane))
+            {
+                group = (owner.m_Owner, carLane.m_CarriagewayGroup, false, inverted);
+                return true;
+            }
+            if (Lookups.TryGetComponent(lane, out SlaveLane slave))
+            {
+                group = (owner.m_Owner, slave.m_Group, true, inverted);
+                return true;
+            }
+            if (Lookups.TryGetComponent(lane, out MasterLane master))
+            {
+                group = (owner.m_Owner, master.m_Group, true, inverted);
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>The plan for the lanes running beside <paramref name="refLane"/>, or null when
+        /// it does not belong to any lane group.</summary>
+        public ChannelPlan GetChannelPlan(Entity refLane)
+        {
+            return TryGetLaneGroup(refLane, out var group) ? GetPlan(group) : null;
+        }
+
+        /// <summary>Cached plan; recomputed at most once per kChannelCacheTtl frames. Shared by
+        /// every responder on the road, which is what makes the channel affordable (the SubLane
+        /// scan used to run per responder per tick).</summary>
+        private ChannelPlan GetPlan(in (Entity m_Owner, uint m_Group, bool m_Junction, bool m_Inverted) group)
+        {
+            uint frame = m_SimulationSystem.frameIndex;
+            if (m_ChannelCache.TryGetValue(group, out ChannelPlan plan) && frame - plan.m_Frame < kChannelCacheTtl)
             {
                 return plan;
             }
             if (plan == null)
             {
                 plan = new ChannelPlan();
-                m_ChannelCache[key] = plan;
+                m_ChannelCache[group] = plan;
             }
-            m_Ctx.Channel.ComputeChannelPlan(owner, laneInverted, plan, frame);
+            ComputeChannelPlan(group, plan, frame);
             return plan;
         }
 
-        /// <summary>Fill (or refresh) a segment's channel plan: order the same-direction car
-        /// lanes physical left->right, place the central seam, and assign each lane a graduated
-        /// outward push (+ shoulder bonus on the edges). Segment-invariant, so it runs rarely.</summary>
-        public void ComputeChannelPlan(Entity owner, bool laneInverted, ChannelPlan plan, uint frame)
+        /// <summary>Fill (or refresh) a plan: collect the group's lanes, order them physical
+        /// left->right, and put the seam back where it was (or in the middle).</summary>
+        private void ComputeChannelPlan(in (Entity m_Owner, uint m_Group, bool m_Junction, bool m_Inverted) group, ChannelPlan plan, uint frame)
         {
             plan.m_Frame = frame;
             plan.m_IsChannel = false;
             plan.m_Lanes.Clear();
-            plan.m_PushDir.Clear();
-            plan.m_PushMeters.Clear();
-            if (!Lookups.TryGetBuffer(owner, out DynamicBuffer<Game.Net.SubLane> subLanes, isReadOnly: true))
+            if (!Lookups.TryGetBuffer(group.m_Owner, out DynamicBuffer<Game.Net.SubLane> subLanes, isReadOnly: true))
             {
                 return;
             }
             for (int i = 0; i < subLanes.Length; i++)
             {
                 Entity sl = subLanes[i].m_SubLane;
-                if (!Lookups.TryGetComponent(sl, out Game.Net.CarLane slCarLane) || Lookups.HasComponent<MasterLane>(sl))
-                {
-                    continue;
-                }
-                if (((slCarLane.m_Flags & Game.Net.CarLaneFlags.Invert) != 0) != laneInverted)
+                if (Lookups.HasComponent<MasterLane>(sl) ||
+                    !TryGetLaneGroup(sl, out var slGroup) || !slGroup.Equals(group) ||
+                    !CarriesCars(sl))
                 {
                     continue;
                 }
                 plan.m_Lanes.Add(sl);
             }
             int n = plan.m_Lanes.Count;
-            if (n < kChannelMinLanes)
+            if (n < kChannelMinLanes || !SortLeftToRight(plan.m_Lanes))
             {
                 return; // narrow road
             }
-            // Physical left->right order. Derived from AddCounterEvadeNeighbor: physical-left is
-            // the LOWER sublane index exactly when the lane is not inverted; when inverted the
-            // sublane index runs right->left, so reverse to make index 0 = physical left.
-            if (laneInverted)
+            plan.m_LeftShoulder = 0f;
+            plan.m_RightShoulder = 0f;
+            if (!group.m_Junction)
             {
-                plan.m_Lanes.Reverse();
+                plan.m_LeftShoulder = ChannelShoulderBonus(subLanes, plan.m_Lanes[0], group.m_Inverted, travelLeftSide: true);
+                plan.m_RightShoulder = ChannelShoulderBonus(subLanes, plan.m_Lanes[n - 1], group.m_Inverted, travelLeftSide: false);
             }
-            int seam = (n - 1) / 2; // gap opens between physical lanes [seam] and [seam+1]
-            plan.m_Seam = seam;
-            for (int p = 0; p < n; p++)
-            {
-                bool leftOfSeam = p <= seam;
-                float pushDir = leftOfSeam ? -1f : 1f; // physical left / right (positive lanePos = right)
-                int d = leftOfSeam ? seam - p : p - (seam + 1);
-                float meters = kChannelBaseMeters + kChannelStepMeters * d;
-                // The outermost lane on each side may reach onto a shoulder/parking strip when
-                // one is there - the AI never treats a parked car as a hard blocker, so the
-                // extra room is safe to use and spreads the pack further.
-                if (p == 0 || p == n - 1)
-                {
-                    meters += m_Ctx.Channel.ChannelShoulderBonus(subLanes, plan.m_Lanes[p], laneInverted, leftOfSeam);
-                }
-                plan.m_PushDir.Add(pushDir);
-                plan.m_PushMeters.Add(meters);
-            }
+            PlaceSeam(plan, IsCentralSeam(plan.m_Seam, n) ? plan.m_Seam : DefaultSeam(n));
             plan.m_IsChannel = true;
+        }
+
+        /// <summary>A bicycle lane is a CarLane too, but no car ever clears onto or off it.</summary>
+        private static bool CarriesCars(Entity lane)
+        {
+            return !Lookups.TryGetComponent(lane, out PrefabRef prefabRef) ||
+                !Lookups.TryGetComponent(prefabRef.m_Prefab, out CarLaneData laneData) ||
+                (laneData.m_RoadTypes & RoadTypes.Car) != 0;
+        }
+
+        /// <summary>Orders lanes physical left->right of travel by where they actually lie. Lane
+        /// curves always run in travel direction, so this needs no buffer-order assumption and
+        /// works for roads and junction movements alike.</summary>
+        private bool SortLeftToRight(List<Entity> lanes)
+        {
+            if (!Lookups.TryGetComponent(lanes[0], out Curve axis))
+            {
+                return false;
+            }
+            float2 origin = MathUtils.Position(axis.m_Bezier, 0.5f).xz;
+            float2 right = MathUtils.Right(math.normalizesafe(MathUtils.Tangent(axis.m_Bezier, 0.5f).xz));
+            m_LateralSort.Clear();
+            for (int i = 0; i < lanes.Count; i++)
+            {
+                Entity lane = lanes[i];
+                if (!Lookups.TryGetComponent(lane, out Curve curve))
+                {
+                    return false;
+                }
+                float lateral = math.dot(MathUtils.Position(curve.m_Bezier, 0.5f).xz - origin, right);
+                m_LateralSort.Add(lateral);
+                int j = i;
+                for (; j > 0 && m_LateralSort[j - 1] > lateral; j--)
+                {
+                    m_LateralSort[j] = m_LateralSort[j - 1];
+                    lanes[j] = lanes[j - 1];
+                }
+                m_LateralSort[j] = lateral;
+                lanes[j] = lane;
+            }
+            return true;
         }
 
         /// <summary>

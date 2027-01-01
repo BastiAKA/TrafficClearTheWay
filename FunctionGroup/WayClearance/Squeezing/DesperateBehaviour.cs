@@ -64,18 +64,20 @@ namespace ClearTheWay.FunctionGroup.WayClearance.Squeezing
         /// <summary>
         /// Returns: 0 = not using the oncoming lane, 1 = straddling the center line
         /// (merging / waiting for a gap), 2 = fully on the oncoming carriageway.
+        /// <paramref name="mayCommit"/> = false only services a maneuver already under way (finish
+        /// the pass, come back), it never starts one.
         /// </summary>
-        public int TryOncomingDisplacement(Entity vehicle, ref CarCurrentLane currentLane, float side, bool desperate, uint frame,
+        public int TryOncomingDisplacement(Entity vehicle, ref CarCurrentLane currentLane, float side, bool desperate, bool mayCommit, uint frame,
             out float oncomingClearAhead, out OncomingReason reason, out float nearestOffset)
         {
             using (ModProfiler.Sample(Profiling, "DesperateBehaviour"))
             {
-                return TryOncomingDisplacementImpl(vehicle, ref currentLane, side, desperate, frame,
+                return TryOncomingDisplacementImpl(vehicle, ref currentLane, side, desperate, mayCommit, frame,
                     out oncomingClearAhead, out reason, out nearestOffset);
             }
         }
 
-        private int TryOncomingDisplacementImpl(Entity vehicle, ref CarCurrentLane currentLane, float side, bool desperate, uint frame,
+        private int TryOncomingDisplacementImpl(Entity vehicle, ref CarCurrentLane currentLane, float side, bool desperate, bool mayCommit, uint frame,
             out float oncomingClearAhead, out OncomingReason reason, out float nearestOffset)
         {
             oncomingClearAhead = 0f;
@@ -86,6 +88,7 @@ namespace ClearTheWay.FunctionGroup.WayClearance.Squeezing
                 !Lookups.TryGetComponent(lane, out Game.Net.CarLane myCarLane) ||
                 !Lookups.TryGetComponent(lane, out Owner owner))
             {
+                EndMerge(vehicle);
                 return 0;
             }
             bool myInvert = (myCarLane.m_Flags & Game.Net.CarLaneFlags.Invert) != 0;
@@ -93,6 +96,7 @@ namespace ClearTheWay.FunctionGroup.WayClearance.Squeezing
             if (!Lookups.HasComponent<Game.Net.Edge>(owner.m_Owner) ||
                 !Lookups.TryGetBuffer(owner.m_Owner, out DynamicBuffer<Game.Net.SubLane> subLanes, isReadOnly: true))
             {
+                EndMerge(vehicle);
                 return 0;
             }
 
@@ -177,6 +181,7 @@ namespace ClearTheWay.FunctionGroup.WayClearance.Squeezing
             if (bestLane == Entity.Null)
             {
                 reason = OncomingReason.NoLane;
+                EndMerge(vehicle);
                 return 0;
             }
 
@@ -204,19 +209,26 @@ namespace ClearTheWay.FunctionGroup.WayClearance.Squeezing
             // there it only merges back when a vehicle gets within ~50 m. Between the two it
             // stays where it is. If there is no room to start, it does not touch the oncoming
             // lane at all and waits in-lane (normal corridor + squeeze) instead of hopping.
-            // Sticky commitment (anti-wobble): the vehicle counts as committed to the
-            // oncoming lane if its body is already out there OR it committed recently. While
-            // committed it only merges back at the close (50 m) sight; to newly commit it
-            // needs a big (75 m) gap. This stops the lateral target from flip-flopping every
-            // tick when an oncoming car hovers around the commit distance.
+            // Sticky commitment (anti-wobble): the vehicle counts as committed while it decided
+            // to be out there recently, or is still coming back from it. While committed it only
+            // merges back at the close sight; to newly commit it needs a big (75 m) gap. This
+            // stops the lateral target from flip-flopping every tick when an oncoming car hovers
+            // around the commit distance.
+            // NOT "its body is out there": the ordinary corridor hug already carries a responder
+            // further left than any margin that could mean. Every hard evader on the leftmost
+            // lane counted as committed and crossed over with no look at the gap and straight
+            // through the retry block - so a pass that could not work was repeated forever
+            // (veh 87272: 156 s circling on one spot, 2027-01-01).
             // "Reason to be out here": there is still a queue to overtake on the own lane.
             // LaneVehiclesAhead counts the vehicle itself too, so <= 1 means it has passed
             // everything and must merge back - otherwise it cruises the oncoming lane
             // forever on an empty road (the "driving in circles" bug).
             int ownAhead = m_Geometry.LaneVehiclesAhead(lane, t, inverted);
             m_StuckStates.TryGetValue(vehicle, out StuckState oncomingStuck);
-            bool onOncoming = physicalOffset > kOncomingClearMargin;
-            bool committed = onOncoming || frame < oncomingStuck.m_OncomingActiveUntil;
+            bool passing = frame < oncomingStuck.m_OncomingActiveUntil;
+            bool merging = !passing && oncomingStuck.m_OncMerging && physicalOffset > kOncomingClearMargin;
+            oncomingStuck.m_OncMerging = merging;
+            bool committed = passing || merging;
 
             // Stall watch: a committed pass that gains no ground is going NOWHERE - the
             // classic case is a red/blocked junction right ahead: the own-lane queue never
@@ -266,21 +278,35 @@ namespace ClearTheWay.FunctionGroup.WayClearance.Squeezing
             bool softMerge = oncomingStuck.m_MergeWantSince != 0u &&
                              frame - oncomingStuck.m_MergeWantSince >= kMergeDebounceFrames;
             bool hardMerge = nearestAhead < kOncomingHardMergeSight;
+            // See the else branch for why a desperate responder gets by with less.
+            float commitSight = desperate ? kOncomingDesperateCommitSight : kOncomingCommitSight;
+            bool blocked = frame < oncomingStuck.m_OncBlockUntil;
+            bool canCommit = mayCommit && !blocked && !softWant && nearestAhead >= commitSight;
 
             bool mergeBack;
             if (committed)
             {
-                mergeBack = hardMerge || softMerge || stallMerge;
+                // On the way back the decision stands until the body is home - unless everything
+                // that allows a NEW pass is given, e.g. because there is no slot to return to.
+                mergeBack = merging ? !canCommit : hardMerge || softMerge || stallMerge;
                 oncomingStuck.m_OncomingActiveUntil = mergeBack ? 0u : frame + kOncomingStickyFrames;
-                if (stallMerge && frame >= oncomingStuck.m_OncBlockUntil)
+                oncomingStuck.m_OncMerging = mergeBack;
+                if (merging && !mergeBack)
                 {
+                    oncomingStuck.m_OncSampleFrame = 0u; // a new pass gets its own progress watch
+                }
+                if (passing && stallMerge && !blocked)
+                {
+                    bool sameSpot = math.distancesq(myPos.xz, oncomingStuck.m_OncStallPos.xz) < kOncomingRepeatMeters * kOncomingRepeatMeters;
+                    uint retryBlock = sameSpot ? kOncomingRepeatBlockFrames : kOncomingRetryBlockFrames;
+                    oncomingStuck.m_OncStallPos = myPos;
                     // Do not dart straight back out: the situation that stalled the pass is
                     // still there. Block new commits for a while so the normal machinery
                     // (corridor, green petition, squeeze) gets a turn at the junction.
-                    oncomingStuck.m_OncBlockUntil = frame + kOncomingRetryBlockFrames;
+                    oncomingStuck.m_OncBlockUntil = frame + retryBlock;
                     if (Mod.Setting != null && Mod.Setting.VerboseLogging)
                     {
-                        Mod.Log.Info($"[oncoming] veh={vehicle.Index} pass stalled (no ground gained for {kOncomingStallFrames}f) - merging back, retry blocked {kOncomingRetryBlockFrames}f");
+                        Mod.Log.Info($"[oncoming] veh={vehicle.Index} pass stalled (no ground gained for {kOncomingStallFrames}f) - merging back, retry blocked {retryBlock}f");
                     }
                 }
             }
@@ -296,8 +322,19 @@ namespace ClearTheWay.FunctionGroup.WayClearance.Squeezing
                 // where the oncoming side is the only way past a stopped truck at all).
                 // Still well above kOncomingHardMergeSight, so it cannot commit into a car it
                 // would have to merge away from on the next tick.
-                float commitSight = desperate ? kOncomingDesperateCommitSight : kOncomingCommitSight;
-                if (frame < oncomingStuck.m_OncBlockUntil)
+                if (!mayCommit)
+                {
+                    m_StuckStates[vehicle] = oncomingStuck;
+                    reason = OncomingReason.NotAsked;
+                    return 0; // only here to finish a maneuver, and that is done
+                }
+                if (softWant)
+                {
+                    m_StuckStates[vehicle] = oncomingStuck;
+                    reason = OncomingReason.NoQueue;
+                    return 0;
+                }
+                if (blocked)
                 {
                     m_StuckStates[vehicle] = oncomingStuck;
                     reason = OncomingReason.Blocked;
@@ -351,6 +388,17 @@ namespace ClearTheWay.FunctionGroup.WayClearance.Squeezing
             oncomingClearAhead = nearestAhead;
             reason = OncomingReason.Active;
             return mergeBack ? 1 : 2;
+        }
+
+        /// <summary>No oncoming side here any more (junction, one-way road): a return still noted
+        /// from the last road is over.</summary>
+        private void EndMerge(Entity vehicle)
+        {
+            if (m_StuckStates.TryGetValue(vehicle, out StuckState st) && st.m_OncMerging)
+            {
+                st.m_OncMerging = false;
+                m_StuckStates[vehicle] = st;
+            }
         }
     }
 }

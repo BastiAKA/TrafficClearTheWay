@@ -217,6 +217,7 @@ namespace ClearTheWay
                 m_Ctx.StuckRecovery.NoteOnRoadStrike(truck, frame, setting);
             }
             PassStandingWreck(truck, wreck, frame, setting);
+            m_Ctx.StuckRecovery.BreakCircle(truck, stuckCheck.m_Position, frame, setting);
             m_TrucksWithLoad.Add(truck);
             LogHaulState(truck, wreck, frame, setting);
             // A loaded truck must ALWAYS deliver first. The game's MaintenanceVehicleAISystem can
@@ -363,6 +364,7 @@ namespace ClearTheWay
             {
                 return;
             }
+            m_Ctx.EnsurePassengerList(truck);
             Entity prefab = Lookups.GetComponentData<PrefabRef>(truck).m_Prefab;
             if (m.m_TargetRequest != Entity.Null && EntityManager.Exists(m.m_TargetRequest))
             {

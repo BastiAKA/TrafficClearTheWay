@@ -59,6 +59,8 @@ namespace ClearTheWay
         internal readonly HashSet<Entity> InvalidTargetLogged = new HashSet<Entity>();
         private HashSet<Entity> m_InvalidTargetLogged => InvalidTargetLogged;
 
+        private readonly List<Entity> m_Members = new List<Entity>(4);
+
         public TowCoupling(TowingContext ctx)
         {
             m_Ctx = ctx;
@@ -205,6 +207,7 @@ namespace ClearTheWay
             // teleport ourselves every frame (the exact ClearWrecksAside operation) - it renders and
             // moves, no vanilla trailer machinery, no Burst crash. The retired flatbed path is
             // parked in TowFlatbed.cs.
+            m_Ctx.EnsurePassengerList(truck); // first, or a companion boarding the wreck crashes the game
             EntityManager.AddComponentData(wreck, new Controller(truck));
             // The accident site stays "blocked" on its lanes after the wreck is dragged away, and
             // the truck stands right behind it - remember the lanes and have them recomputed once
@@ -223,11 +226,19 @@ namespace ClearTheWay
             // trimmed to the wreck itself: a Deleted entity left inside a LayoutElement
             // buffer is exactly the dangling-reference crash from the wreck-as-trailer
             // branch (CarTrailerMoveSystem reads members' prefabs unguarded).
+            //
+            // ORDER MATTERS: read the members, trim the buffer, and only then delete. Deleting is
+            // a structural change, and after one a DynamicBuffer taken before it may point into
+            // memory that belongs to another entity by now. This used to delete inside the loop
+            // and then Clear/Add through the old buffer.
             if (Lookups.TryGetBuffer(wreck, out DynamicBuffer<LayoutElement> wreckLayout))
             {
-                for (int i = 0; i < wreckLayout.Length; i++)
+                RigMembers.Copy(wreck, m_Members);
+                wreckLayout.Clear();
+                wreckLayout.Add(new LayoutElement(wreck));
+                for (int i = 0; i < m_Members.Count; i++)
                 {
-                    Entity member = wreckLayout[i].m_Vehicle;
+                    Entity member = m_Members[i];
                     if (member == wreck || member == Entity.Null || !EntityManager.Exists(member) ||
                         Lookups.HasComponent<Deleted>(member))
                     {
@@ -247,8 +258,6 @@ namespace ClearTheWay
                         Mod.Log.Info($"[tow] despawned trailer={member.Index} of wreck={wreck.Index} at hookup");
                     }
                 }
-                wreckLayout.Clear();
-                wreckLayout.Add(new LayoutElement(wreck));
             }
             m_TrucksWithLoad.Add(truck);
 

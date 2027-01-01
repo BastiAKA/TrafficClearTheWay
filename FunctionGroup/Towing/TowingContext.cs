@@ -71,6 +71,30 @@ namespace ClearTheWay
         }
 
         /// <summary>
+        /// Gives a towing truck a (normally empty) passenger list. WITHOUT IT THE GAME CRASHES.
+        ///
+        /// A hooked wreck's Controller is the truck. When somebody already sits in the wreck and a
+        /// companion still wants to get in, ResidentAISystem.TickGroupMember (and PetAISystem)
+        /// follow that Controller and make the TRUCK the vehicle to board; TryEnterVehicle then
+        /// does m_Passengers[truck].Add(...) without asking whether the truck has such a list. A
+        /// maintenance vehicle has none, so a Burst job writes through garbage and the game is
+        /// gone without a message. Crashes of 2027-01-01 15:26 and 15:37 (same save, same wreck,
+        /// both reproduced about 6 s after the hookup; the dump held exactly the three entities of
+        /// that call: companion, truck, wreck).
+        ///
+        /// With the list the companion simply rides along, like the driver inside the wreck.
+        /// Must be there BEFORE the Controller is set, and is re-checked while towing because a
+        /// save may contain a running tow from an older version.
+        /// </summary>
+        public void EnsurePassengerList(Entity truck)
+        {
+            if (!Lookups.HasBuffer<Game.Vehicles.Passenger>(truck))
+            {
+                EntityManager.AddBuffer<Game.Vehicles.Passenger>(truck);
+            }
+        }
+
+        /// <summary>
         /// Remembers the lanes a wreck blocked at the moment it is hooked, so their blockage can
         /// be recomputed once it has been dragged away - THE reason loaded trucks stood still on a
         /// free road, failed every pathfind and were deleted (7 of 8 tows on 2026-10-17, 2 of 2 that
@@ -278,6 +302,8 @@ namespace ClearTheWay
         /// <summary>Where each hauling truck last was, for the motionless test in
         /// <see cref="TowStuckRecovery"/>.</summary>
         public readonly Dictionary<Entity, TruckRest> TruckRest = new Dictionary<Entity, TruckRest>();
+        /// <summary>Hauling trucks that drive without getting anywhere (TowStuckRecovery.BreakCircle).</summary>
+        public readonly CircleWatch Circles = new CircleWatch();
 
         /// <summary>Frame each frozen-but-driveable car was first seen in that state, so the
         /// release pass can let it settle before acting. See <see cref="TowReleaseFrozen"/>.</summary>
