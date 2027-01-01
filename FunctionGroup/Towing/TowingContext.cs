@@ -177,7 +177,11 @@ namespace ClearTheWay
                 m_IgnoredRules = Game.Vehicles.VehicleUtils.GetIgnoredPathfindRules(carData) |
                     Game.Pathfind.RuleFlags.ForbidCombustionEngines | Game.Pathfind.RuleFlags.ForbidTransitTraffic |
                     Game.Pathfind.RuleFlags.ForbidHeavyTraffic | Game.Pathfind.RuleFlags.ForbidPrivateTraffic |
-                    Game.Pathfind.RuleFlags.HasBlockage
+                    Game.Pathfind.RuleFlags.HasBlockage,
+                // Game 1.7: lanes can now exclude vehicle types (CarLane.m_RestrictedCarTypes) and
+                // MaintenanceVehicleAISystem.FindNewPath passes the vehicle's type - same here, or
+                // the route home would use lanes the asset closed to maintenance vehicles.
+                m_VehicleTypes = Game.Vehicles.CarTypes.Maintenance
             };
             var origin = new Game.Pathfind.SetupQueueTarget
             {

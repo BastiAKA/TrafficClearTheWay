@@ -47,7 +47,10 @@ namespace ClearTheWay.FunctionGroup.WayClearance.WayClearing.LanePathFinding
         /// object counted, our own green light made the queue pull away and the count churned, so
         /// the free-lane decision flipped from tick to tick (field case 1901774). Default 0 keeps
         /// the plain head-count for the density callers that want exactly that.</param>
-        public int LaneVehiclesAhead(Entity lane, float curvePosition, bool inverted, float blockingBelowSpeed = 0f, float windowMeters = kDensityWindow)
+        /// <param name="exclude">An object never to count - the asking vehicle itself when it
+        /// measures its OWN lane (the window starts 3 m behind the curve position).</param>
+        public int LaneVehiclesAhead(Entity lane, float curvePosition, bool inverted, float blockingBelowSpeed = 0f, float windowMeters = kDensityWindow,
+            Entity exclude = default)
         {
             if (!Lookups.TryGetComponent(lane, out Curve laneCurve) || !Lookups.TryGetBuffer(lane, out DynamicBuffer<LaneObject> laneObjects, isReadOnly: true))
             {
@@ -61,6 +64,10 @@ namespace ClearTheWay.FunctionGroup.WayClearance.WayClearing.LanePathFinding
                 float ahead = (inverted ? curvePosition - pos : pos - curvePosition) * length;
                 if (ahead > -3f && ahead < windowMeters)
                 {
+                    if (exclude != Entity.Null && laneObjects[i].m_LaneObject == exclude)
+                    {
+                        continue;
+                    }
                     if (blockingBelowSpeed > 0f)
                     {
                         Entity obj = laneObjects[i].m_LaneObject;

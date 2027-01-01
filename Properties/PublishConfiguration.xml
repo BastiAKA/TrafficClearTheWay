@@ -68,43 +68,35 @@ tags: emergency, rettungsgasse, move over, ambulance, police, fire truck, accide
 	<!--Link to the forum post where the mod can be discussed-->
 	<ForumLink Value="" />
 	<!--Version of the mod-->
-	<ModVersion Value="0.1.14" />
+	<ModVersion Value="0.1.15" />
 	<!--Recommended version of the base game to use the mod-->
-	<GameVersion Value="1.6.*" />
+	<GameVersion Value="1.7.*" />
 	<!--Dependency for the mod, can be set multiple times-->
 	<Dependency Id="" />
 	<!--Required DLC, can be set multiple times. Supported values are "Landmark Buildings", "San Fransisco Set", "Beach Properties", "Urban Promenades", "Modern Architecture"-->
 	<RequiredDLC Value="" />
 	<!--Change log for new version. Single line or multi line. Supports minimal markdown subset-->
 	<ChangeLog>
-This release is about tow trucks that actually drive home, and a main pass that costs noticeably less.
+This release brings the mod to game version 1.7, and emergency vehicles change their mind far less often.
 
-**Tow trucks no longer stand still after hooking a wreck**
-A loaded tow truck often stood still right after hooking its wreck, with the road ahead apparently free, and after about ten seconds the wreck went back up for recovery and the truck was removed. 0.1.13 blamed that on "no route to its own depot". The real reason was something else, and it was the normal case, not a rare one:
-- An accident is almost always two cars. The truck arrives from behind, hooks the rear one, and the front one still stands on its lane. The game plans a returning vehicle's route around blocked lanes, and on a road where a car cannot turn there was simply no way home.
-- The truck now gets a route that leads past the second wreck. Once it has stopped behind it, it pulls out beside it (away from the wreck, or toward the centre line when the wreck stands dead ahead), passes it and moves back into its lane once the wreck is behind it.
-- After a wreck has been towed away, the spot it stood on is released for the rest of the traffic. The game kept treating that lane as blocked until something else updated it, so cars kept routing around a wreck that was no longer there.
+**Needs game version 1.7**
+Built for 1.7 and its new traffic rules: assets can now close a lane to certain vehicle types, and a tow truck on its way home respects that. On 1.6 it does not work properly.
 
-In a 27-minute test session every hooked wreck was delivered, and not a single truck was removed.
+**Emergency vehicles stick to a decision**
+In dense traffic a vehicle with lights and siren kept re-deciding, because every car that entered or left its surroundings changed the picture. Three causes are fixed:
+- **Less swinging across the lane.** As soon as no car had to move aside for a moment, the vehicle steered back toward its next turn, and with the next car back into the corridor. It now ignores the turn for a few seconds after the last car moved. At junctions and where the number of lanes changes it can still switch sides; that is next on the list.
+- **No more pointless lane plans.** It looked for a free lane next door even with nothing in front of it, and right after changing over, the lane it had just left looked free again. It now only looks for another lane when its own is blocked, and does not turn straight back.
+- **Being stuck counts as being stuck.** The time it had been stuck started over after every single car it passed, so the stronger measures were rarely reached. It now only starts over once the vehicle has really got somewhere or the road ahead stays clear.
 
-**A cheaper main pass**
-Every component read in the mod was rebuilt around one cached lookup per component type, instead of the game's general-purpose access with a safety check on every single read. Measured on a city of about 570,000 against 0.1.13, at comparable load:
-- With up to five emergency vehicles on duty the main pass costs 18 to 42 percent less per simulation step.
-- Pulling cars aside costs half as much per car; the second pass before car movement a quarter to a half less per step.
-- With many vehicles on duty the cost stays flat while the mod does up to half again as much work.
-
-**Performance measurement for your own city**
-A new Performance tab in the mod options times each part of the mod and writes the results to Logs/ClearTheWay.log every few seconds. "All on" / "All off" switch everything; "Show single passes" opens one switch per part, including how long the mod waits for the game's own calculations. Everything is off by default and costs nothing while off. Changes take effect immediately, without a restart.
+You may notice that emergency vehicles in a real jam become more assertive than before: cars move further aside, and the later steps come sooner.
 
 **Fixes**
-- An error message when the camera followed a tow truck the mod was removing.
-- Numbers in Logs/ClearTheWay.log are always written with a decimal point now, whatever language the game runs in.
+- An emergency vehicle stuck at a dead junction could forget that it had just decided to pass on the oncoming side.
 
 **Worth reporting**
 A log with "Verbose logging" switched on, plus roughly where it happened:
-- A tow truck that stands still for a long time with a wreck on its hook, or one that is removed.
-- A tow truck driving along with a sideways offset away from any wreck.
-- Short regular stutters: please note the time, so they can be matched against the log.
+- An emergency vehicle that swings from side to side away from junctions, or stays in a blocked lane although the one next to it is free.
+- A wreck that is never picked up, or a tow truck that stands still with a wreck on its hook. Please say so if it only started with 1.7.
 </ChangeLog>
 	<!--External link, can be set multiple times. supported types are "discord", "github", "youtube", "twitch", "x", "paypal", "patreon", "buymeacoffee", "kofi", "crowdin", "gitlab", "gofundme"-->
 	<ExternalLink Type="github" Url="https://github.com/BastiAKA/TrafficClearTheWay" />

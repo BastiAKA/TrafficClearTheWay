@@ -283,8 +283,12 @@ namespace ClearTheWay
                             "at a dead junction - forcing a route recompute");
                     }
                 }
+                // Live record, not the snapshot: TryOncomingDisplacement above may have stored
+                // this tick's oncoming state, which writing s.m_PreviousStuck back would undo.
                 s.m_PreviousStuck.m_LastDefreezeFrame = frame;
-                m_StuckStates[vehicle] = s.m_PreviousStuck;
+                m_StuckStates.TryGetValue(vehicle, out StuckState live);
+                live.m_LastDefreezeFrame = frame;
+                m_StuckStates[vehicle] = live;
             }
             m_Ctx.CorridorRun.Apply(ref s, ref currentLane, setting, vehicle, frame);
 
@@ -362,7 +366,7 @@ namespace ClearTheWay
         // purpose: this list is already long and mostly bools, so moving an existing argument is
         // how a silent transposition gets in (the reason EscalationState is a struct at all).
         public void LogVehicleState(Entity vehicle, CarCurrentLane currentLane, int pushed, uint frame, EvadeStage evade, int oncomingState, bool evadeSideBlocked, bool drainAhead, bool noseCreep,
-            OncomingReason oncReason, float oncNearestOffset)
+            OncomingReason oncReason, float oncNearestOffset, int turnHint, bool turnLean, bool corridorWorking)
         {
             float speed = math.length(Lookups.GetComponentData<Moving>(vehicle).m_Velocity);
             Blocker blocker = Lookups.GetComponentData<Blocker>(vehicle);
@@ -407,7 +411,11 @@ namespace ClearTheWay
                 // oncoming lane in metres regardless of the offset window (-1 = none at all), so
                 // "NoLane with oncOff=7.2" means kOncomingMaxOffset is the limit, while "NoLane
                 // with oncOff=-1" means this road simply has no oncoming side here.
-                $"oncWhy={oncReason} oncOff={oncNearestOffset:F1}");
+                $"oncWhy={oncReason} oncOff={oncNearestOffset:F1} " +
+                // turn/lean/cw make the SIDE decision readable: lean=1 steers to the turn side, cw=1
+                // (corridor working, latched) keeps it on the corridor seam. A lanePos that changes
+                // sign between two lines must come with one of these changing.
+                $"turn={turnHint} lean={(turnLean ? 1 : 0)} cw={(corridorWorking ? 1 : 0)}");
         }
     }
 }

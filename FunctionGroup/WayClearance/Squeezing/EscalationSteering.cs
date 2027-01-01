@@ -61,7 +61,24 @@ namespace ClearTheWay
             {
                 s.m_TurnHint = m_Ctx.LaneChange.GetUpcomingTurn(vehicle, out s.m_TurnDistance);
             }
-            s.m_CorridorWorking = s.m_Pushed > 0;
+            // LATCHED, like the hug further down - and for a harder reason. The raw push count
+            // flickers 0<->n as single cars enter and leave the corridor window, and this flag
+            // decides which SIDE the responder steers to: corridor seam while it is set, turn
+            // side (turnLean) while it is not. At every right turn those are opposite sides, so
+            // each flicker swung the vehicle across the lane - "changes its mind after a single
+            // car". The corridor counts as working until kCorridorWorkingHoldFrames after the
+            // last actual push; a push re-engages it at once, so the corridor always wins.
+            // Written into the LIVE record, not back from s.m_PreviousStuck: that snapshot was taken
+            // before TryOncomingDisplacement ran this tick, and writing it back would undo the
+            // oncoming commitment (m_OncomingActiveUntil / m_OncBlockUntil) it has just stored.
+            if (s.m_Pushed > 0)
+            {
+                m_StuckStates.TryGetValue(vehicle, out StuckState live);
+                live.m_CorridorWorkingUntil = frame + kCorridorWorkingHoldFrames;
+                m_StuckStates[vehicle] = live;
+                s.m_PreviousStuck.m_CorridorWorkingUntil = live.m_CorridorWorkingUntil;
+            }
+            s.m_CorridorWorking = s.m_Pushed > 0 || frame < s.m_PreviousStuck.m_CorridorWorkingUntil;
             // Piece C - close to the turn the responder wants: do NOT force a lane change onto
             // the turn lane (a forced m_ChangeLane there can violate the junction's lane
             // connections and jam mid-change - exactly the freeze Sebastian saw). Instead we
